@@ -4,19 +4,121 @@ const BENCH_RESOLUTIONS = {
     "1168x638": { width: 1168, height: 638 }
 };
 
+const BENCH_ALGORITHMS = {
+    rt: {
+        key: "rt",
+        name: "Whitted Ray Tracing",
+        shortName: "Whitted RT",
+        stochastic: false,
+        hexColor: "#ec4899",
+        textClass: "text-pink-500",
+        dotClass: "bg-pink-500"
+    },
+    drt: {
+        key: "drt",
+        name: "Distribution Ray Tracing",
+        shortName: "Distribution RT",
+        stochastic: true,
+        hexColor: "#8b5cf6",
+        textClass: "text-violet-500",
+        dotClass: "bg-violet-500"
+    },
+    pt: {
+        key: "pt",
+        name: "Path Tracing",
+        shortName: "Path Tracing",
+        stochastic: true,
+        hexColor: "#f59e0b",
+        textClass: "text-amber-500",
+        dotClass: "bg-amber-500"
+    }
+};
+
 const CONVERGENCE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 const BENCH_MODE_HINTS = {
-    standard: "Синхронный прогон классического RT и стохастического PT на выбранной сцене с расчётом разности освещённости.",
-    equal_time: "Ограничение времени рендера PT бюджетом одного кадра RT (или заданным лимитом) для оценки достижимого SPP.",
-    convergence: "Серия прогонов PT (1 → 256 SPP) с расчётом RMSE и PSNR относительно эталонного изображения Ground Truth."
+    triple: "Последовательный запуск всех трёх алгоритмов (Whitted RT, Distribution RT, Path Tracing) на одной сцене с выводом в единую сводную таблицу.",
+    standard: "Синхронный запуск выбранных алгоритмов A и B на тестовой сцене с расчётом разности освещённости ΔI и PSNR.",
+    equal_time: "Ограничение времени рендера алгоритма B бюджетом одного прохода алгоритма A (или фиксированным лимитом мс) для оценки достижимого SPP.",
+    convergence: "Серия запусков (1 → 256 SPP) с расчётом RMSE и PSNR относительно эталонного изображения Ground Truth."
 };
 
 const BENCH_SCENES = {
+    dof_glossy_bokeh: {
+        name: "Глубина резкости и глянец (DRT Showcase)",
+        fov: 1.15,
+        bgColor: "#111827",
+        aperture: 0.22,
+        focalDistance: 11.5,
+        objects: [
+            {
+                type: "sphere",
+                x: 0.0, y: -103.5, z: -15.0, r: 100.0,
+                color: "#cbd5e1",
+                secondaryColor: "#334155",
+                textureType: 1,
+                texScale: 1.0,
+                albedo: { x: 0.65, y: 0.2, z: 0.22, w: 0.0 },
+                specularExponent: 120.0,
+                refractiveIndex: 1.0,
+                roughness: 0.22,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "sphere",
+                x: -2.9, y: -2.1, z: -7.2, r: 1.35,
+                color: "#f43f5e",
+                albedo: { x: 0.25, y: 0.45, z: 0.70, w: 0.0 },
+                specularExponent: 180.0,
+                refractiveIndex: 1.0,
+                roughness: 0.25,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "sphere",
+                x: 0.0, y: -1.4, z: -11.5, r: 2.1,
+                color: "#bae6fd",
+                albedo: { x: 0.0, y: 0.5, z: 0.1, w: 0.9 },
+                specularExponent: 125.0,
+                refractiveIndex: 1.5,
+                roughness: 0.02,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "sphere",
+                x: 3.7, y: -1.3, z: -15.2, r: 2.2,
+                color: "#fbbf24",
+                albedo: { x: 0.25, y: 0.45, z: 0.70, w: 0.0 },
+                specularExponent: 180.0,
+                refractiveIndex: 1.0,
+                roughness: 0.34,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "sphere",
+                x: -4.8, y: -0.7, z: -20.5, r: 2.8,
+                color: "#818cf8",
+                albedo: { x: 0.35, y: 0.55, z: 0.55, w: 0.0 },
+                specularExponent: 320.0,
+                refractiveIndex: 1.0,
+                roughness: 0.18,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "light",
+                x: -4.0, y: 8.5, z: -8.5,
+                intensity: 1.8,
+                radius: 1.5,
+                color: "#fff7ed"
+            }
+        ]
+    },
     gi_soft_shadows: {
         name: "Глобальное освещение (GI & Soft Shadows)",
         fov: 1.20,
         bgColor: "#141b29",
+        aperture: 0.08,
+        focalDistance: 13.5,
         objects: [
             {
                 type: "sphere",
@@ -71,6 +173,8 @@ const BENCH_SCENES = {
         name: "Базовая геометрия (Diffuse Only)",
         fov: 1.35,
         bgColor: "#1e293b",
+        aperture: 0.10,
+        focalDistance: 14.0,
         objects: [
             {
                 type: "sphere",
@@ -115,6 +219,8 @@ const BENCH_SCENES = {
         name: "Зеркала и стекло (Specular & Glass)",
         fov: 1.25,
         bgColor: "#0f172a",
+        aperture: 0.12,
+        focalDistance: 13.0,
         objects: [
             {
                 type: "sphere",
@@ -123,7 +229,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.8, y: 0.2, z: 0.0, w: 0.0 },
                 specularExponent: 25.0,
                 refractiveIndex: 1.0,
-                roughness: 0.85,
+                roughness: 0.35,
                 emissionIntensity: 0.0
             },
             {
@@ -133,7 +239,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.0, y: 10.0, z: 0.85, w: 0.0 },
                 specularExponent: 1425.0,
                 refractiveIndex: 1.0,
-                roughness: 0.0,
+                roughness: 0.18,
                 emissionIntensity: 0.0
             },
             {
@@ -143,7 +249,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.0, y: 0.5, z: 0.1, w: 0.85 },
                 specularExponent: 125.0,
                 refractiveIndex: 1.5,
-                roughness: 0.01,
+                roughness: 0.02,
                 emissionIntensity: 0.0
             },
             {
@@ -176,6 +282,8 @@ const BENCH_SCENES = {
         name: "Стресс-тест (18 объектов, 3 света)",
         fov: 1.35,
         bgColor: "#111827",
+        aperture: 0.14,
+        focalDistance: 15.5,
         objects: (() => {
             const list = [
                 {
@@ -209,7 +317,7 @@ const BENCH_SCENES = {
                                 : { x: 0.9, y: 0.1, z: 0.0, w: 0.0 },
                         specularExponent: isMirror ? 1200.0 : 25.0,
                         refractiveIndex: isGlass ? 1.5 : 1.0,
-                        roughness: isMirror || isGlass ? 0.03 : 0.95,
+                        roughness: isMirror ? 0.18 : (isGlass ? 0.03 : 0.95),
                         emissionIntensity: 0.0
                     });
                     idx++;
@@ -227,6 +335,8 @@ const BENCH_SCENES = {
         name: "3D-модели (.obj): Хрустальная утка и призма",
         fov: 1.15,
         bgColor: "#141b29",
+        aperture: 0.18,
+        focalDistance: 10.5,
         objects: [
             {
                 type: "sphere",
@@ -263,7 +373,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.0, y: 0.5, z: 0.1, w: 0.85 },
                 specularExponent: 125.0,
                 refractiveIndex: 1.55,
-                roughness: 0.02,
+                roughness: 0.22,
                 emissionIntensity: 0.0
             },
             {
@@ -279,6 +389,8 @@ const BENCH_SCENES = {
         name: "3D-модели (.obj): Корнельская комната",
         fov: 1.15,
         bgColor: "#090d16",
+        aperture: 0.12,
+        focalDistance: 13.0,
         objects: [
             ...MeshLibrary.createCornellBoxWalls(),
             {
@@ -318,6 +430,8 @@ const BENCH_SCENES = {
         name: "Высокополигональный меш (.obj, 2048 Δ)",
         fov: 1.15,
         bgColor: "#0f172a",
+        aperture: 0.14,
+        focalDistance: 11.5,
         objects: [
             {
                 type: "sphere",
@@ -379,7 +493,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.1, y: 2.5, z: 0.35, w: 0.65 },
                 specularExponent: 250.0,
                 refractiveIndex: 1.5,
-                roughness: 0.04,
+                roughness: 0.08,
                 emissionIntensity: 0.0
             },
             {
@@ -395,6 +509,8 @@ const BENCH_SCENES = {
         name: "Текстуры и панорама IBL (Checker & Marble)",
         fov: 1.20,
         bgColor: "#141b29",
+        aperture: 0.12,
+        focalDistance: 13.5,
         envPreset: "studio",
         objects: [
             {
@@ -430,7 +546,7 @@ const BENCH_SCENES = {
                 albedo: { x: 0.0, y: 10.0, z: 0.85, w: 0.0 },
                 specularExponent: 1425.0,
                 refractiveIndex: 1.0,
-                roughness: 0.0,
+                roughness: 0.15,
                 emissionIntensity: 0.0
             },
             {
