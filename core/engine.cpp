@@ -10,6 +10,7 @@
 #include "src/ray_math.h"
 #include "src/path_math.h"
 #include "src/dist_math.h"
+#include "src/ao_math.h"
 #include "src/mesh.h"
 #include "src/render_metrics.h"
 #include "src/texture.h"
@@ -17,6 +18,7 @@
 using namespace RayTracing;
 using namespace PathTracing;
 using namespace DistributionRayTracing;
+using namespace AmbientOcclusion;
 
 class RayTracer {
 private:
@@ -493,6 +495,208 @@ public:
     }
 };
 
+class AmbientOcclusionTracer {
+private:
+    int width;
+    int height;
+    uint32_t baseSeed;
+    uint32_t accumulatedSamples;
+    AOConfig aoConfig;
+    std::vector<Vec3f> accumBuffer;
+    std::vector<unsigned char> rgbaBuffer;
+    RenderMetrics accumulatedMetrics;
+    EnvironmentMap envMap;
+    std::vector<TextureBuffer> sceneTextures;
+
+    static inline unsigned char linearToSrgbByte(float linearVal) {
+        float clamped = std::max(0.0f, linearVal);
+        if (clamped > 1.0f) {
+            clamped = 1.0f - std::exp(-clamped);
+        }
+        float srgb = std::pow(std::min(1.0f, clamped), 1.0f / 2.2f);
+        return static_cast<unsigned char>(255.0f * srgb + 0.5f);
+    }
+
+public:
+    AmbientOcclusionTracer(int w, int h)
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u)
+    {
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
+        rgbaBuffer.resize(pixelCount * 4, 0);
+    }
+
+    void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
+        if (w <= 0 || h <= 0) return;
+        std::vector<uint8_t> pixels = emscripten::vecFromJSArray<uint8_t>(rgbaUint8);
+        if (pixels.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) return;
+        envMap.texture.setPixels(w, h, std::move(pixels));
+        envMap.enabled = true;
+    }
+
+    void setEnvironmentParams(bool enabled, float intensity, float rotationDeg) {
+        envMap.enabled = enabled && envMap.texture.isValid();
+        envMap.intensity = std::max(0.0f, intensity);
+        envMap.rotationRad = rotationDeg * (3.14159265359f / 180.0f);
+    }
+
+    void clearEnvironmentMap() {
+        envMap.enabled = false;
+        envMap.texture.clear();
+    }
+
+    void uploadTexture(int slotId, int w, int h, emscripten::val rgbaUint8) {
+        if (slotId < 0 || slotId > 64 || w <= 0 || h <= 0) return;
+        std::vector<uint8_t> pixels = emscripten::vecFromJSArray<uint8_t>(rgbaUint8);
+        if (pixels.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) return;
+        if (static_cast<size_t>(slotId) >= sceneTextures.size()) {
+            sceneTextures.resize(static_cast<size_t>(slotId) + 1);
+        }
+        sceneTextures[static_cast<size_t>(slotId)].setPixels(w, h, std::move(pixels));
+    }
+
+    void setAOParams(
+        float maxDistance,
+        int aoRaysPerHit,
+        int samplingMode,
+        int outputMode,
+        bool useAnyHit,
+        float falloffPower,
+        bool ignoreGlass)
+    {
+        aoConfig.max_distance = std::max(0.05f, maxDistance);
+        aoConfig.ao_rays_per_hit = std::max(1, std::min(64, aoRaysPerHit));
+        aoConfig.sampling = (samplingMode == 1)
+            ? AOSamplingStrategy::UNIFORM_HEMISPHERE
+            : AOSamplingStrategy::COSINE_WEIGHTED;
+
+        if (outputMode == 0) aoConfig.output_mode = AOOutputMode::PURE_AO;
+        else if (outputMode == 2) aoConfig.output_mode = AOOutputMode::WHITTED_UNOCCLUDED;
+        else aoConfig.output_mode = AOOutputMode::COMPOSITE_WHITTED;
+
+        aoConfig.use_any_hit = useAnyHit;
+        aoConfig.falloff_power = std::max(0.0f, falloffPower);
+        aoConfig.ignore_glass = ignoreGlass;
+    }
+
+    void reset() {
+        std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        accumulatedSamples = 0u;
+        accumulatedMetrics = RenderMetrics{};
+    }
+
+    void setSeed(uint32_t seed) {
+        baseSeed = seed ? seed : 1u;
+    }
+
+    uint32_t getAccumulatedSamples() const {
+        return accumulatedSamples;
+    }
+
+    void renderPass(
+        int samplesPerPass,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Light>& lights)
+    {
+        static const std::vector<Mesh> emptyMeshes;
+        renderPassWithMeshes(samplesPerPass, fov, backg, current_step, spheres, emptyMeshes, lights);
+    }
+
+    void renderPassWithMeshes(
+        int samplesPerPass,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        if (samplesPerPass <= 0) return;
+
+        auto tStart = std::chrono::high_resolution_clock::now();
+
+        RenderMetrics passMetrics;
+        const uint32_t passSpp = static_cast<uint32_t>(samplesPerPass);
+        passMetrics.spp = passSpp;
+        passMetrics.primaryRays = static_cast<uint32_t>(width * height) * passSpp;
+
+        const float tanHalfFov = std::tan(fov * 0.5f);
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        const float invWidth = 1.0f / static_cast<float>(width);
+        const float invHeight = 1.0f / static_cast<float>(height);
+        const Vec3f cameraOrig(0.f, 0.f, 0.f);
+        const size_t maxDepth = static_cast<size_t>(std::max(1, std::min(5, current_step)));
+
+        const uint32_t startSample = accumulatedSamples;
+        const uint32_t nextTotalSamples = accumulatedSamples + passSpp;
+        const float invTotalSamples = 1.0f / static_cast<float>(nextTotalSamples);
+
+        for (int j = 0; j < height; j++) {
+            for (int i = 0; i < width; i++) {
+                const uint32_t pixelIdx = static_cast<uint32_t>(i + j * width);
+                Vec3f sumColor = accumBuffer[pixelIdx];
+
+                for (uint32_t s = 0; s < passSpp; s++) {
+                    const uint32_t globalSampleIdx = startSample + s;
+                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed));
+
+                    const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+                    const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+
+                    const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
+                    const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
+
+                    Vec3f rayDir = Vec3f(x, y, -1.f).normalize();
+                    Vec3f sampleColor = trace_ao_ray(
+                        cameraOrig, rayDir, backg, spheres, meshes, lights,
+                        0, maxDepth, aoConfig, rng, passMetrics, envMap, sceneTextures
+                    );
+
+                    sumColor = sumColor + sampleColor;
+                }
+
+                accumBuffer[pixelIdx] = sumColor;
+
+                const Vec3f avgLinear = sumColor * invTotalSamples;
+                const size_t rgbaIndex = static_cast<size_t>(pixelIdx) * 4;
+                rgbaBuffer[rgbaIndex]     = linearToSrgbByte(avgLinear.x);
+                rgbaBuffer[rgbaIndex + 1] = linearToSrgbByte(avgLinear.y);
+                rgbaBuffer[rgbaIndex + 2] = linearToSrgbByte(avgLinear.z);
+                rgbaBuffer[rgbaIndex + 3] = 255;
+            }
+        }
+
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        const double elapsedMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+
+        accumulatedSamples = nextTotalSamples;
+        accumulatedMetrics.spp = accumulatedSamples;
+        accumulatedMetrics.renderTimeMs += elapsedMs;
+        accumulatedMetrics.primaryRays += passMetrics.primaryRays;
+        accumulatedMetrics.shadowRays += passMetrics.shadowRays;
+        accumulatedMetrics.secondaryRays += passMetrics.secondaryRays;
+        accumulatedMetrics.intersectionTests += passMetrics.intersectionTests;
+        accumulatedMetrics.aabbTests += passMetrics.aabbTests;
+        accumulatedMetrics.triangleTests += passMetrics.triangleTests;
+        accumulatedMetrics.envLookups += passMetrics.envLookups;
+        accumulatedMetrics.totalRays =
+            accumulatedMetrics.primaryRays +
+            accumulatedMetrics.shadowRays +
+            accumulatedMetrics.secondaryRays;
+    }
+
+    uintptr_t getBufferPointer() {
+        return reinterpret_cast<uintptr_t>(rgbaBuffer.data());
+    }
+
+    RenderMetrics getLastMetrics() const {
+        return accumulatedMetrics;
+    }
+};
+
 EMSCRIPTEN_BINDINGS(raytracing_engine) {
     emscripten::register_vector<float>("VectorFloat");
     emscripten::register_vector<int>("VectorInt");
@@ -600,6 +804,21 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .function("renderPassWithMeshes", &DistributionRayTracer::renderPassWithMeshes)
         .function("getBufferPointer", &DistributionRayTracer::getBufferPointer)
         .function("getLastMetrics", &DistributionRayTracer::getLastMetrics);
+
+    emscripten::class_<AmbientOcclusionTracer>("AmbientOcclusionTracer")
+        .constructor<int, int>()
+        .function("setEnvironmentMap", &AmbientOcclusionTracer::setEnvironmentMap)
+        .function("setEnvironmentParams", &AmbientOcclusionTracer::setEnvironmentParams)
+        .function("clearEnvironmentMap", &AmbientOcclusionTracer::clearEnvironmentMap)
+        .function("uploadTexture", &AmbientOcclusionTracer::uploadTexture)
+        .function("setAOParams", &AmbientOcclusionTracer::setAOParams)
+        .function("reset", &AmbientOcclusionTracer::reset)
+        .function("setSeed", &AmbientOcclusionTracer::setSeed)
+        .function("getAccumulatedSamples", &AmbientOcclusionTracer::getAccumulatedSamples)
+        .function("renderPass", &AmbientOcclusionTracer::renderPass)
+        .function("renderPassWithMeshes", &AmbientOcclusionTracer::renderPassWithMeshes)
+        .function("getBufferPointer", &AmbientOcclusionTracer::getBufferPointer)
+        .function("getLastMetrics", &AmbientOcclusionTracer::getLastMetrics);
 
     emscripten::value_object<Vec3f>("Vec3f")
         .field("x", +[](const Vec3f& v) -> float { return v[0]; }, +[](Vec3f& v, float val) { v[0] = val; })

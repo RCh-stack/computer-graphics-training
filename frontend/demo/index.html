@@ -63,6 +63,30 @@
                 </div>
             </div>
 
+            <div class="ui-card p-5 flex flex-col justify-between hover:border-emerald-500/40 transition group">
+                <div class="space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase font-mono tracking-wider bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                            Monte Carlo AO
+                        </span>
+                        <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                    </div>
+
+                    <h3 class="text-lg font-bold group-hover:text-emerald-500 transition">Ray-Traced Ambient Occlusion</h3>
+                    <p class="text-xs text-[var(--text-muted)] leading-relaxed">
+                        Стохастическая оценка затенения окружения по полусфере: контактные тени в углах, сравнение Cosine-Weighted и Uniform выборки, обход BVH Any-Hit и затухание по радиусу.
+                    </p>
+                </div>
+
+                <div class="pt-5 mt-5 ui-divider-t flex items-center justify-between">
+                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 2</span>
+                    <button type="button" onclick="launchModule('ambient-occlusion.html')" class="ui-btn ui-btn-primary">
+                        <span>Запустить</span>
+                        <i class="fa-solid fa-arrow-right"></i>
+                    </button>
+                </div>
+            </div>
+
             <div class="ui-card p-5 flex flex-col justify-between hover:border-violet-500/40 transition group">
                 <div class="space-y-3">
                     <div class="flex items-center justify-between">
@@ -79,7 +103,7 @@
                 </div>
 
                 <div class="pt-5 mt-5 ui-divider-t flex items-center justify-between">
-                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 2</span>
+                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 3</span>
                     <button type="button" onclick="launchModule('distribution.html')" class="ui-btn ui-btn-primary">
                         <span>Запустить</span>
                         <i class="fa-solid fa-arrow-right"></i>
@@ -103,7 +127,7 @@
                 </div>
 
                 <div class="pt-5 mt-5 ui-divider-t flex items-center justify-between">
-                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 3</span>
+                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 4</span>
                     <button type="button" onclick="launchModule('pathtracing.html')" class="ui-btn ui-btn-primary">
                         <span>Запустить</span>
                         <i class="fa-solid fa-arrow-right"></i>
@@ -127,7 +151,7 @@
                 </div>
 
                 <div class="pt-5 mt-5 ui-divider-t flex items-center justify-between">
-                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 4</span>
+                    <span class="text-[11px] font-mono text-[var(--text-muted)]">Модуль 5</span>
                     <button type="button" onclick="launchModule('benchmark.html')" class="ui-btn ui-btn-primary">
                         <span>Запустить</span>
                         <i class="fa-solid fa-arrow-right"></i>

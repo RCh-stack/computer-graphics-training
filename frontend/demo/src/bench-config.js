@@ -31,13 +31,22 @@ const BENCH_ALGORITHMS = {
         hexColor: "#f59e0b",
         textClass: "text-amber-500",
         dotClass: "bg-amber-500"
+    },
+    ao: {
+        key: "ao",
+        name: "Ray-Traced Ambient Occlusion",
+        shortName: "RTAO",
+        stochastic: true,
+        hexColor: "#10b981",
+        textClass: "text-emerald-500",
+        dotClass: "bg-emerald-500"
     }
 };
 
 const CONVERGENCE_CHECKPOINTS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
 
 const BENCH_MODE_HINTS = {
-    triple: "Последовательный запуск всех трёх алгоритмов (Whitted RT, Distribution RT, Path Tracing) на одной сцене с выводом в единую сводную таблицу.",
+    quad: "Последовательный запуск всех четырёх алгоритмов (Whitted RT, Distribution RT, Path Tracing, RTAO) на одной сцене с выводом в единую сводную таблицу.",
     standard: "Синхронный запуск выбранных алгоритмов A и B на тестовой сцене с расчётом разности освещённости ΔI и PSNR.",
     equal_time: "Ограничение времени рендера алгоритма B бюджетом одного прохода алгоритма A (или фиксированным лимитом мс) для оценки достижимого SPP.",
     convergence: "Серия запусков (1 → 256 SPP) с расчётом RMSE и PSNR относительно эталонного изображения Ground Truth."
@@ -50,6 +59,7 @@ const BENCH_SCENES = {
         bgColor: "#111827",
         aperture: 0.22,
         focalDistance: 11.5,
+        aoMaxDistance: 4.5,
         objects: [
             {
                 type: "sphere",
@@ -119,6 +129,7 @@ const BENCH_SCENES = {
         bgColor: "#141b29",
         aperture: 0.08,
         focalDistance: 13.5,
+        aoMaxDistance: 4.5,
         objects: [
             {
                 type: "sphere",
@@ -175,6 +186,7 @@ const BENCH_SCENES = {
         bgColor: "#1e293b",
         aperture: 0.10,
         focalDistance: 14.0,
+        aoMaxDistance: 5.0,
         objects: [
             {
                 type: "sphere",
@@ -221,6 +233,7 @@ const BENCH_SCENES = {
         bgColor: "#0f172a",
         aperture: 0.12,
         focalDistance: 13.0,
+        aoMaxDistance: 4.5,
         objects: [
             {
                 type: "sphere",
@@ -284,6 +297,7 @@ const BENCH_SCENES = {
         bgColor: "#111827",
         aperture: 0.14,
         focalDistance: 15.5,
+        aoMaxDistance: 3.5,
         objects: (() => {
             const list = [
                 {
@@ -337,6 +351,7 @@ const BENCH_SCENES = {
         bgColor: "#141b29",
         aperture: 0.18,
         focalDistance: 10.5,
+        aoMaxDistance: 4.0,
         objects: [
             {
                 type: "sphere",
@@ -391,6 +406,7 @@ const BENCH_SCENES = {
         bgColor: "#090d16",
         aperture: 0.12,
         focalDistance: 13.0,
+        aoMaxDistance: 4.5,
         objects: [
             ...MeshLibrary.createCornellBoxWalls(),
             {
@@ -432,6 +448,7 @@ const BENCH_SCENES = {
         bgColor: "#0f172a",
         aperture: 0.14,
         focalDistance: 11.5,
+        aoMaxDistance: 4.0,
         objects: [
             {
                 type: "sphere",
@@ -511,6 +528,7 @@ const BENCH_SCENES = {
         bgColor: "#141b29",
         aperture: 0.12,
         focalDistance: 13.5,
+        aoMaxDistance: 4.5,
         envPreset: "studio",
         objects: [
             {
@@ -564,6 +582,51 @@ const BENCH_SCENES = {
                 x: -3.5, y: 8.0, z: -9.5,
                 intensity: 2.0,
                 radius: 1.4,
+                color: "#fff7ed"
+            }
+        ]
+    },
+    ao_crevices: {
+        name: "Контактные тени и углы (RTAO Showcase)",
+        fov: 1.15,
+        bgColor: "#0f172a",
+        aperture: 0.06,
+        focalDistance: 13.0,
+        aoMaxDistance: 4.2,
+        objects: [
+            ...MeshLibrary.createCornellBoxWalls().map(w => ({
+                ...w,
+                albedo: { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }
+            })),
+            {
+                type: "mesh",
+                meshKey: "duck",
+                x: -1.5, y: -1.5, z: -13.0,
+                rotX: 0, rotY: -35, rotZ: 0,
+                scale: 2.0,
+                smoothShading: true,
+                color: "#f8fafc",
+                albedo: { x: 1.0, y: 0.0, z: 0.0, w: 0.0 },
+                specularExponent: 10.0,
+                refractiveIndex: 1.0,
+                roughness: 1.0,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "sphere",
+                x: 1.9, y: -1.8, z: -14.0, r: 1.7,
+                color: "#e2e8f0",
+                albedo: { x: 1.0, y: 0.0, z: 0.0, w: 0.0 },
+                specularExponent: 10.0,
+                refractiveIndex: 1.0,
+                roughness: 1.0,
+                emissionIntensity: 0.0
+            },
+            {
+                type: "light",
+                x: 0.5, y: 3.4, z: -12.5,
+                intensity: 1.8,
+                radius: 0.8,
                 color: "#fff7ed"
             }
         ]

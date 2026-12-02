@@ -1,23 +1,25 @@
 let benchTracerA = null;
 let benchTracerB = null;
 let benchTracerC = null;
+let benchTracerD = null;
 let activeTracerAKey = null;
 let activeTracerBKey = null;
 let activeTracerCKey = null;
+let activeTracerDKey = null;
 let activeWidth = 640;
 let activeHeight = 360;
 
 let isRunning = false;
 let cancelRequested = false;
 
-let lastRunMode = 'triple';
+let lastRunMode = 'quad';
 let lastMetricsA = null;
 let lastMetricsB = null;
 let lastAlgoA = BENCH_ALGORITHMS.rt;
-let lastAlgoB = BENCH_ALGORITHMS.drt;
+let lastAlgoB = BENCH_ALGORITHMS.ao;
 let lastQualityStats = null;
 let lastEnvImpact = null;
-let lastTripleData = null;
+let lastQuadData = null;
 let convergenceSeries = [];
 
 const statusDiv = document.getElementById('wasm-status');
@@ -38,6 +40,16 @@ const apertureLabel = document.getElementById('val-bench-aperture');
 const focusSlider = document.getElementById('bench-focus');
 const focusLabel = document.getElementById('val-bench-focus');
 
+const groupRtaoParams = document.getElementById('group-rtao-params');
+const aoOutputSelect = document.getElementById('bench-ao-output');
+const aoDistSlider = document.getElementById('bench-ao-dist');
+const aoDistLabel = document.getElementById('val-bench-ao-dist');
+const aoRaysSlider = document.getElementById('bench-ao-rays');
+const aoRaysLabel = document.getElementById('val-bench-ao-rays');
+const aoSamplingSelect = document.getElementById('bench-ao-sampling');
+const aoFalloffSlider = document.getElementById('bench-ao-falloff');
+const aoFalloffLabel = document.getElementById('val-bench-ao-falloff');
+
 const sppSlider = document.getElementById('bench-spp');
 const sppLabel = document.getElementById('val-bench-spp');
 const timeBudgetSelect = document.getElementById('bench-time-budget');
@@ -49,12 +61,16 @@ const btnExportCsv = document.getElementById('btn-export-csv');
 const progressText = document.getElementById('bench-progress-text');
 const progressBar = document.getElementById('bench-progress-bar');
 
+const canvasGrid = document.getElementById('canvas-grid');
+const cardAlgoD = document.getElementById('card-algo-d');
 const canvasA = document.getElementById('canvas-algo-a');
 const ctxA = canvasA.getContext('2d');
 const canvasB = document.getElementById('canvas-algo-b');
 const ctxB = canvasB.getContext('2d');
 const canvasDiff = document.getElementById('canvas-diff');
 const ctxDiff = canvasDiff.getContext('2d');
+const canvasD = document.getElementById('canvas-algo-d');
+const ctxD = canvasD ? canvasD.getContext('2d') : null;
 
 const chartRaysCanvas = document.getElementById('chart-rays');
 const chartConvCanvas = document.getElementById('chart-convergence');
@@ -62,10 +78,10 @@ const bvhModeSelect = document.getElementById('bench-bvh-mode');
 
 function getSelectedAlgos() {
     const keyA = algoASelect ? algoASelect.value : 'rt';
-    const keyB = algoBSelect ? algoBSelect.value : 'drt';
+    const keyB = algoBSelect ? algoBSelect.value : 'ao';
     return {
         algoA: BENCH_ALGORITHMS[keyA] || BENCH_ALGORITHMS.rt,
-        algoB: BENCH_ALGORITHMS[keyB] || BENCH_ALGORITHMS.drt
+        algoB: BENCH_ALGORITHMS[keyB] || BENCH_ALGORITHMS.ao
     };
 }
 
@@ -76,12 +92,34 @@ function getDrtLensParams() {
     };
 }
 
+function getRtaoParams() {
+    const falloffPower = aoFalloffSlider ? parseFloat(aoFalloffSlider.value) : 0.0;
+    return {
+        outputMode: aoOutputSelect ? parseInt(aoOutputSelect.value, 10) : 1,
+        maxDistance: aoDistSlider ? parseFloat(aoDistSlider.value) : 4.5,
+        aoRaysPerHit: aoRaysSlider ? parseInt(aoRaysSlider.value, 10) : 8,
+        samplingMode: aoSamplingSelect ? parseInt(aoSamplingSelect.value, 10) : 0,
+        falloffPower,
+        useAnyHit: falloffPower <= 1e-4,
+        ignoreGlass: true
+    };
+}
+
 function updateModeAndHeadersUI() {
-    const mode = modeSelect ? modeSelect.value : 'triple';
-    const isTriple = mode === 'triple';
+    const mode = modeSelect ? modeSelect.value : 'quad';
+    const isQuad = mode === 'quad';
 
     if (groupPairAlgos) {
-        groupPairAlgos.classList.toggle('hidden', isTriple);
+        groupPairAlgos.classList.toggle('hidden', isQuad);
+    }
+
+    if (canvasGrid) {
+        canvasGrid.className = isQuad
+            ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4'
+            : 'grid grid-cols-1 lg:grid-cols-3 gap-4';
+    }
+    if (cardAlgoD) {
+        cardAlgoD.classList.toggle('hidden', !isQuad);
     }
 
     const dotA = document.getElementById('dot-algo-a');
@@ -96,24 +134,33 @@ function updateModeAndHeadersUI() {
     const titleC = document.getElementById('title-diff-canvas');
     const badgeC = document.getElementById('badge-diff-energy');
 
+    const dotD = document.getElementById('dot-algo-d');
+    const titleD = document.getElementById('title-algo-d');
+    const badgeD = document.getElementById('badge-algo-d-time');
+
     const thead = document.getElementById('metrics-table-head');
 
-    if (isTriple) {
+    if (isQuad) {
         const rt = BENCH_ALGORITHMS.rt;
         const drt = BENCH_ALGORITHMS.drt;
         const pt = BENCH_ALGORITHMS.pt;
+        const ao = BENCH_ALGORITHMS.ao;
 
-        if (dotA) dotA.className = `w-2 h-2 rounded-full ${rt.dotClass}`;
+        if (dotA) dotA.className = `w-2 h-2 rounded-full ${rt.dotClass} shrink-0`;
         if (titleA) titleA.innerText = rt.name;
-        if (badgeA) badgeA.className = `text-[11px] font-mono ${rt.textClass} font-bold`;
+        if (badgeA) badgeA.className = `text-[11px] font-mono ${rt.textClass} font-bold shrink-0`;
 
-        if (dotB) dotB.className = `w-2 h-2 rounded-full ${drt.dotClass}`;
+        if (dotB) dotB.className = `w-2 h-2 rounded-full ${drt.dotClass} shrink-0`;
         if (titleB) titleB.innerText = drt.name;
-        if (badgeB) badgeB.className = `text-[11px] font-mono ${drt.textClass} font-bold`;
+        if (badgeB) badgeB.className = `text-[11px] font-mono ${drt.textClass} font-bold shrink-0`;
 
-        if (dotC) dotC.className = `w-2 h-2 rounded-full ${pt.dotClass}`;
+        if (dotC) dotC.className = `w-2 h-2 rounded-full ${pt.dotClass} shrink-0`;
         if (titleC) titleC.innerText = pt.name;
-        if (badgeC) badgeC.className = `text-[11px] font-mono ${pt.textClass} font-bold`;
+        if (badgeC) badgeC.className = `text-[11px] font-mono ${pt.textClass} font-bold shrink-0`;
+
+        if (dotD) dotD.className = `w-2 h-2 rounded-full ${ao.dotClass} shrink-0`;
+        if (titleD) titleD.innerText = ao.name;
+        if (badgeD) badgeD.className = `text-[11px] font-mono ${ao.textClass} font-bold shrink-0`;
 
         if (thead) {
             thead.innerHTML = `
@@ -122,14 +169,14 @@ function updateModeAndHeadersUI() {
                     <th class="py-2 px-3 text-pink-500">Whitted RT</th>
                     <th class="py-2 px-3 text-violet-500">Distribution RT</th>
                     <th class="py-2 px-3 text-amber-500">Path Tracing</th>
-                    <th class="py-2 px-3 text-blue-500">Отношение (DRT / PT к RT)</th>
+                    <th class="py-2 px-3 text-emerald-500">RTAO</th>
+                    <th class="py-2 px-3 text-blue-500">Отношение к RT</th>
                 </tr>
             `;
         }
 
-        if (groupDrtLens) {
-            groupDrtLens.classList.remove('hidden');
-        }
+        if (groupDrtLens) groupDrtLens.classList.remove('hidden');
+        if (groupRtaoParams) groupRtaoParams.classList.remove('hidden');
     } else {
         const { algoA, algoB } = getSelectedAlgos();
 
@@ -140,17 +187,17 @@ function updateModeAndHeadersUI() {
             algoBSelect.className = `ui-select w-full px-3 py-1.5 text-xs font-semibold ${algoB.textClass} cursor-pointer`;
         }
 
-        if (dotA) dotA.className = `w-2 h-2 rounded-full ${algoA.dotClass}`;
+        if (dotA) dotA.className = `w-2 h-2 rounded-full ${algoA.dotClass} shrink-0`;
         if (titleA) titleA.innerText = algoA.name;
-        if (badgeA) badgeA.className = `text-[11px] font-mono ${algoA.textClass} font-bold`;
+        if (badgeA) badgeA.className = `text-[11px] font-mono ${algoA.textClass} font-bold shrink-0`;
 
-        if (dotB) dotB.className = `w-2 h-2 rounded-full ${algoB.dotClass}`;
+        if (dotB) dotB.className = `w-2 h-2 rounded-full ${algoB.dotClass} shrink-0`;
         if (titleB) titleB.innerText = algoB.name;
-        if (badgeB) badgeB.className = `text-[11px] font-mono ${algoB.textClass} font-bold`;
+        if (badgeB) badgeB.className = `text-[11px] font-mono ${algoB.textClass} font-bold shrink-0`;
 
-        if (dotC) dotC.className = `w-2 h-2 rounded-full bg-blue-500`;
+        if (dotC) dotC.className = `w-2 h-2 rounded-full bg-blue-500 shrink-0`;
         if (titleC) titleC.innerText = `Карта разности ΔI (|${algoB.shortName} − ${algoA.shortName}|)`;
-        if (badgeC) badgeC.className = `text-[11px] font-mono text-blue-500 font-bold`;
+        if (badgeC) badgeC.className = `text-[11px] font-mono text-blue-500 font-bold shrink-0`;
 
         if (thead) {
             thead.innerHTML = `
@@ -167,6 +214,10 @@ function updateModeAndHeadersUI() {
             const usesDrt = algoA.key === 'drt' || algoB.key === 'drt';
             groupDrtLens.classList.toggle('hidden', !usesDrt);
         }
+        if (groupRtaoParams) {
+            const usesAo = algoA.key === 'ao' || algoB.key === 'ao';
+            groupRtaoParams.classList.toggle('hidden', !usesAo);
+        }
     }
 }
 
@@ -175,6 +226,7 @@ function syncBenchTracersWithTextures() {
     if (benchTracerA) window.TextureManager.syncTracer(benchTracerA);
     if (benchTracerB) window.TextureManager.syncTracer(benchTracerB);
     if (benchTracerC) window.TextureManager.syncTracer(benchTracerC);
+    if (benchTracerD) window.TextureManager.syncTracer(benchTracerD);
 }
 
 function isBvhEnabled() {
@@ -209,17 +261,21 @@ function setRunningState(running) {
 function createTracerInstance(algoKey, width, height) {
     if (algoKey === 'drt') return new Module.DistributionRayTracer(width, height);
     if (algoKey === 'pt') return new Module.PathTracer(width, height);
+    if (algoKey === 'ao') return new Module.AmbientOcclusionTracer(width, height);
     return new Module.RayTracer(width, height);
 }
 
-function ensureTracers(width, height, algoAKey, algoBKey, algoCKey = null) {
+function ensureTracers(width, height, algoAKey, algoBKey, algoCKey = null, algoDKey = null) {
     const sameSize = activeWidth === width && activeHeight === height;
     const sameAB = benchTracerA && benchTracerB && activeTracerAKey === algoAKey && activeTracerBKey === algoBKey;
     const sameC = algoCKey === null
         ? benchTracerC === null
         : (benchTracerC !== null && activeTracerCKey === algoCKey);
+    const sameD = algoDKey === null
+        ? benchTracerD === null
+        : (benchTracerD !== null && activeTracerDKey === algoDKey);
 
-    if (sameSize && sameAB && sameC) {
+    if (sameSize && sameAB && sameC && sameD) {
         syncBenchTracersWithTextures();
         return;
     }
@@ -227,12 +283,14 @@ function ensureTracers(width, height, algoAKey, algoBKey, algoCKey = null) {
     if (benchTracerA) { benchTracerA.delete(); benchTracerA = null; }
     if (benchTracerB) { benchTracerB.delete(); benchTracerB = null; }
     if (benchTracerC) { benchTracerC.delete(); benchTracerC = null; }
+    if (benchTracerD) { benchTracerD.delete(); benchTracerD = null; }
 
     activeWidth = width;
     activeHeight = height;
     activeTracerAKey = algoAKey;
     activeTracerBKey = algoBKey;
     activeTracerCKey = algoCKey;
+    activeTracerDKey = algoDKey;
 
     canvasA.width = width;
     canvasA.height = height;
@@ -240,11 +298,18 @@ function ensureTracers(width, height, algoAKey, algoBKey, algoCKey = null) {
     canvasB.height = height;
     canvasDiff.width = width;
     canvasDiff.height = height;
+    if (canvasD) {
+        canvasD.width = width;
+        canvasD.height = height;
+    }
 
     benchTracerA = createTracerInstance(algoAKey, width, height);
     benchTracerB = createTracerInstance(algoBKey, width, height);
     if (algoCKey) {
         benchTracerC = createTracerInstance(algoCKey, width, height);
+    }
+    if (algoDKey) {
+        benchTracerD = createTracerInstance(algoDKey, width, height);
     }
     syncBenchTracersWithTextures();
 }
@@ -305,6 +370,7 @@ function readTracerRgbaCopy(tracer, width, height) {
 }
 
 function putRgbaToCanvas(ctx, rgbaArray, width, height) {
+    if (!ctx) return;
     const imgData = ctx.createImageData(width, height);
     imgData.data.set(rgbaArray);
     ctx.putImageData(imgData, 0, 0);
@@ -413,6 +479,17 @@ function prepareStochasticTracer(tracer, algoKey, seed = 42) {
     if (algoKey === 'drt') {
         const { aperture, focalDistance } = getDrtLensParams();
         tracer.setCameraLens(aperture, focalDistance);
+    } else if (algoKey === 'ao') {
+        const ao = getRtaoParams();
+        tracer.setAOParams(
+            ao.maxDistance,
+            ao.aoRaysPerHit,
+            ao.samplingMode,
+            ao.outputMode,
+            ao.useAnyHit,
+            ao.falloffPower,
+            ao.ignoreGlass
+        );
     }
 }
 
@@ -484,7 +561,7 @@ function updateSummaryUI(mA, mB, algoA, algoB, quality, isConvergenceRef = false
         ["Сэмплов на пиксель (SPP)", `${mA.spp}`, `${mB.spp}`, `×${(mB.spp / Math.max(1, mA.spp)).toFixed(1)}`],
         ["Первичные лучи (Primary Rays)", mA.primaryRays.toLocaleString(), mB.primaryRays.toLocaleString(), `×${(mB.primaryRays / Math.max(1, mA.primaryRays)).toFixed(1)}`],
         ["Теневые лучи (Shadow / NEE)", mA.shadowRays.toLocaleString(), mB.shadowRays.toLocaleString(), `×${(mB.shadowRays / Math.max(1, mA.shadowRays)).toFixed(2)}`],
-        ["Вторичные лучи (Bounces)", mA.secondaryRays.toLocaleString(), mB.secondaryRays.toLocaleString(), `×${(mB.secondaryRays / Math.max(1, mA.secondaryRays)).toFixed(2)}`],
+        ["Вторичные / AO лучи (Bounces & AO)", mA.secondaryRays.toLocaleString(), mB.secondaryRays.toLocaleString(), `×${(mB.secondaryRays / Math.max(1, mA.secondaryRays)).toFixed(2)}`],
         ["Всего выпущено лучей", mA.totalRays.toLocaleString(), mB.totalRays.toLocaleString(), `×${(mB.totalRays / Math.max(1, mA.totalRays)).toFixed(2)}`],
         ["Выборки карты окружения (IBL)", `${envLookupsA.toLocaleString()} (${envPctA.toFixed(0)}%)`, `${envLookupsB.toLocaleString()} (${envPctB.toFixed(0)}%)`, envLookupsA > 0 ? `×${(envLookupsB / envLookupsA).toFixed(2)}` : "Отключен"],
         ["Проверок пересечения «луч–сфера»", Math.round(mA.intersectionTests).toLocaleString(), Math.round(mB.intersectionTests).toLocaleString(), `×${(mB.intersectionTests / Math.max(1, mA.intersectionTests)).toFixed(2)}`],
@@ -549,29 +626,34 @@ function updateSummaryUI(mA, mB, algoA, algoB, quality, isConvergenceRef = false
     drawRaysBarChart(mA, mB, algoA, algoB);
 }
 
-function updateTripleSummaryUI(triple) {
+function updateQuadSummaryUI(quad) {
     updateModeAndHeadersUI();
 
-    const { rt, drt, pt, cmpDrtVsRt, cmpPtVsRt, envImpact } = triple;
+    const { rt, drt, pt, ao, cmpDrtVsRt, cmpPtVsRt, cmpAoVsRt, envImpact } = quad;
 
     const msRt = Math.max(0.01, rt.renderTimeMs);
     const msDrt = Math.max(0.01, drt.renderTimeMs);
     const msPt = Math.max(0.01, pt.renderTimeMs);
+    const msAo = Math.max(0.01, ao.renderTimeMs);
 
     const fpsRt = 1000.0 / msRt;
     const fpsDrt = 1000.0 / msDrt;
     const fpsPt = 1000.0 / msPt;
+    const fpsAo = 1000.0 / msAo;
 
     const mRaysRt = rt.totalRays / (msRt * 1000.0);
     const mRaysDrt = drt.totalRays / (msDrt * 1000.0);
     const mRaysPt = pt.totalRays / (msPt * 1000.0);
+    const mRaysAo = ao.totalRays / (msAo * 1000.0);
 
     const costRt = rt.totalRays > 0 ? rt.intersectionTests / rt.totalRays : 0;
     const costDrt = drt.totalRays > 0 ? drt.intersectionTests / drt.totalRays : 0;
     const costPt = pt.totalRays > 0 ? pt.intersectionTests / pt.totalRays : 0;
+    const costAo = ao.totalRays > 0 ? ao.intersectionTests / ao.totalRays : 0;
 
     const slowDrt = msDrt / msRt;
     const slowPt = msPt / msRt;
+    const slowAo = msAo / msRt;
 
     document.getElementById('badge-algo-a-time').innerText = `${msRt.toFixed(1)} мс (${fpsRt.toFixed(1)} FPS)`;
     document.getElementById('title-algo-a').innerText = 'Whitted Ray Tracing (1 SPP)';
@@ -582,22 +664,28 @@ function updateTripleSummaryUI(triple) {
     document.getElementById('badge-diff-energy').innerText = `${msPt.toFixed(1)} мс (${pt.spp} SPP)`;
     document.getElementById('title-diff-canvas').innerText = `Path Tracing (${pt.spp} SPP)`;
 
-    document.getElementById('kpi-slowdown-title').innerText = 'Замедление (DRT / PT к RT)';
-    document.getElementById('kpi-slowdown').innerText = `×${slowDrt.toFixed(1)} / ×${slowPt.toFixed(1)}`;
-    document.getElementById('kpi-slowdown-sub').innerText = `RT: ${msRt.toFixed(1)} | DRT: ${msDrt.toFixed(1)} | PT: ${msPt.toFixed(1)} мс`;
+    const badgeD = document.getElementById('badge-algo-d-time');
+    const titleD = document.getElementById('title-algo-d');
+    if (badgeD) badgeD.innerText = `${msAo.toFixed(1)} мс (${ao.spp} SPP)`;
+    if (titleD) titleD.innerText = `RTAO (${ao.spp} SPP × ${getRtaoParams().aoRaysPerHit} лучей)`;
 
-    document.getElementById('kpi-throughput').innerText = `${mRaysRt.toFixed(1)} / ${mRaysDrt.toFixed(1)} / ${mRaysPt.toFixed(1)}`;
-    document.getElementById('kpi-throughput-sub').innerText = 'RT / DRT / PT (MRays/s)';
+    document.getElementById('kpi-slowdown-title').innerText = 'Замедление (DRT / PT / RTAO к RT)';
+    document.getElementById('kpi-slowdown').innerText = `×${slowDrt.toFixed(1)} / ×${slowPt.toFixed(1)} / ×${slowAo.toFixed(1)}`;
+    document.getElementById('kpi-slowdown-sub').innerText = `RT: ${msRt.toFixed(1)} | DRT: ${msDrt.toFixed(1)} | PT: ${msPt.toFixed(1)} | AO: ${msAo.toFixed(1)} мс`;
 
-    document.getElementById('kpi-ray-cost').innerText = `${costRt.toFixed(1)} / ${costDrt.toFixed(1)} / ${costPt.toFixed(1)}`;
+    document.getElementById('kpi-throughput').innerText = `${mRaysRt.toFixed(1)} / ${mRaysDrt.toFixed(1)} / ${mRaysPt.toFixed(1)} / ${mRaysAo.toFixed(1)}`;
+    document.getElementById('kpi-throughput-sub').innerText = 'RT / DRT / PT / RTAO (MRays/s)';
+
+    document.getElementById('kpi-ray-cost').innerText = `${costRt.toFixed(1)} / ${costDrt.toFixed(1)} / ${costPt.toFixed(1)} / ${costAo.toFixed(1)}`;
 
     document.getElementById('kpi-quality-title').innerText = 'Сходство с RT (PSNR дБ)';
-    document.getElementById('kpi-quality').innerText = `${cmpDrtVsRt.psnr.toFixed(1)} / ${cmpPtVsRt.psnr.toFixed(1)} дБ`;
-    document.getElementById('kpi-quality-sub').innerText = `RMSE к RT: DRT ${cmpDrtVsRt.rmse.toFixed(3)} | PT ${cmpPtVsRt.rmse.toFixed(3)}`;
+    document.getElementById('kpi-quality').innerText = `${cmpDrtVsRt.psnr.toFixed(1)} / ${cmpPtVsRt.psnr.toFixed(1)} / ${cmpAoVsRt.psnr.toFixed(1)} дБ`;
+    document.getElementById('kpi-quality-sub').innerText = `RMSE: DRT ${cmpDrtVsRt.rmse.toFixed(3)} | PT ${cmpPtVsRt.rmse.toFixed(3)} | AO ${cmpAoVsRt.rmse.toFixed(3)}`;
 
     const envRt = rt.envLookups || 0;
     const envDrt = drt.envLookups || 0;
     const envPt = pt.envLookups || 0;
+    const envAo = ao.envLookups || 0;
 
     const tbody = document.getElementById('metrics-table-body');
     const rows = [
@@ -606,83 +694,95 @@ function updateTripleSummaryUI(triple) {
             `${msRt.toFixed(2)} мс`,
             `${msDrt.toFixed(2)} мс`,
             `${msPt.toFixed(2)} мс`,
-            `×${slowDrt.toFixed(2)} / ×${slowPt.toFixed(2)}`
+            `${msAo.toFixed(2)} мс`,
+            `×${slowDrt.toFixed(1)} / ×${slowPt.toFixed(1)} / ×${slowAo.toFixed(1)}`
         ],
         [
             "Эквивалентный FPS",
             `${fpsRt.toFixed(1)} FPS`,
             `${fpsDrt.toFixed(2)} FPS`,
             `${fpsPt.toFixed(2)} FPS`,
-            `100% / ${((fpsDrt / fpsRt) * 100).toFixed(0)}% / ${((fpsPt / fpsRt) * 100).toFixed(0)}%`
+            `${fpsAo.toFixed(2)} FPS`,
+            `100% / ${((fpsDrt / fpsRt) * 100).toFixed(0)}% / ${((fpsPt / fpsRt) * 100).toFixed(0)}% / ${((fpsAo / fpsRt) * 100).toFixed(0)}%`
         ],
         [
             "Сэмплов на пиксель (SPP)",
             `${rt.spp}`,
             `${drt.spp}`,
             `${pt.spp}`,
-            `1 : ${drt.spp} : ${pt.spp}`
+            `${ao.spp}`,
+            `1 : ${drt.spp} : ${pt.spp} : ${ao.spp}`
         ],
         [
             "Первичные лучи (Primary Rays)",
             rt.primaryRays.toLocaleString(),
             drt.primaryRays.toLocaleString(),
             pt.primaryRays.toLocaleString(),
-            `×${(drt.primaryRays / Math.max(1, rt.primaryRays)).toFixed(1)} / ×${(pt.primaryRays / Math.max(1, rt.primaryRays)).toFixed(1)}`
+            ao.primaryRays.toLocaleString(),
+            `×${(drt.primaryRays / Math.max(1, rt.primaryRays)).toFixed(0)} / ×${(pt.primaryRays / Math.max(1, rt.primaryRays)).toFixed(0)} / ×${(ao.primaryRays / Math.max(1, rt.primaryRays)).toFixed(0)}`
         ],
         [
             "Теневые лучи (Shadow / NEE)",
             rt.shadowRays.toLocaleString(),
             drt.shadowRays.toLocaleString(),
             pt.shadowRays.toLocaleString(),
-            `×${(drt.shadowRays / Math.max(1, rt.shadowRays)).toFixed(2)} / ×${(pt.shadowRays / Math.max(1, rt.shadowRays)).toFixed(2)}`
+            ao.shadowRays.toLocaleString(),
+            `×${(drt.shadowRays / Math.max(1, rt.shadowRays)).toFixed(1)} / ×${(pt.shadowRays / Math.max(1, rt.shadowRays)).toFixed(1)} / ×${(ao.shadowRays / Math.max(1, rt.shadowRays)).toFixed(1)}`
         ],
         [
-            "Вторичные лучи (Bounces)",
+            "Вторичные / AO лучи (Bounces & AO)",
             rt.secondaryRays.toLocaleString(),
             drt.secondaryRays.toLocaleString(),
             pt.secondaryRays.toLocaleString(),
-            `×${(drt.secondaryRays / Math.max(1, rt.secondaryRays)).toFixed(2)} / ×${(pt.secondaryRays / Math.max(1, rt.secondaryRays)).toFixed(2)}`
+            ao.secondaryRays.toLocaleString(),
+            `×${(drt.secondaryRays / Math.max(1, rt.secondaryRays)).toFixed(1)} / ×${(pt.secondaryRays / Math.max(1, rt.secondaryRays)).toFixed(1)} / ×${(ao.secondaryRays / Math.max(1, rt.secondaryRays)).toFixed(1)}`
         ],
         [
             "Всего выпущено лучей",
             rt.totalRays.toLocaleString(),
             drt.totalRays.toLocaleString(),
             pt.totalRays.toLocaleString(),
-            `×${(drt.totalRays / Math.max(1, rt.totalRays)).toFixed(2)} / ×${(pt.totalRays / Math.max(1, rt.totalRays)).toFixed(2)}`
+            ao.totalRays.toLocaleString(),
+            `×${(drt.totalRays / Math.max(1, rt.totalRays)).toFixed(1)} / ×${(pt.totalRays / Math.max(1, rt.totalRays)).toFixed(1)} / ×${(ao.totalRays / Math.max(1, rt.totalRays)).toFixed(1)}`
         ],
         [
             "Выборки карты окружения (IBL)",
             envRt.toLocaleString(),
             envDrt.toLocaleString(),
             envPt.toLocaleString(),
-            envRt > 0 ? `×${(envDrt / envRt).toFixed(2)} / ×${(envPt / envRt).toFixed(2)}` : "Отключен"
+            envAo.toLocaleString(),
+            envRt > 0 ? `×${(envDrt / envRt).toFixed(1)} / ×${(envPt / envRt).toFixed(1)} / ×${(envAo / envRt).toFixed(1)}` : "Отключен"
         ],
         [
             "Проверок пересечения «луч–сфера»",
             Math.round(rt.intersectionTests).toLocaleString(),
             Math.round(drt.intersectionTests).toLocaleString(),
             Math.round(pt.intersectionTests).toLocaleString(),
-            `×${(drt.intersectionTests / Math.max(1, rt.intersectionTests)).toFixed(2)} / ×${(pt.intersectionTests / Math.max(1, rt.intersectionTests)).toFixed(2)}`
+            Math.round(ao.intersectionTests).toLocaleString(),
+            `×${(drt.intersectionTests / Math.max(1, rt.intersectionTests)).toFixed(1)} / ×${(pt.intersectionTests / Math.max(1, rt.intersectionTests)).toFixed(1)} / ×${(ao.intersectionTests / Math.max(1, rt.intersectionTests)).toFixed(1)}`
         ],
         [
             "Пропускная способность (MRays/s)",
             `${mRaysRt.toFixed(2)}`,
             `${mRaysDrt.toFixed(2)}`,
             `${mRaysPt.toFixed(2)}`,
-            `${((mRaysDrt / mRaysRt) * 100).toFixed(0)}% / ${((mRaysPt / mRaysRt) * 100).toFixed(0)}% от RT`
+            `${mRaysAo.toFixed(2)}`,
+            `${((mRaysDrt / mRaysRt) * 100).toFixed(0)}% / ${((mRaysPt / mRaysRt) * 100).toFixed(0)}% / ${((mRaysAo / mRaysRt) * 100).toFixed(0)}%`
         ],
         [
             "Разница световой энергии ΔE к RT",
             "Базовый (0%)",
             `${cmpDrtVsRt.globalEnergyDiffPct >= 0 ? '+' : ''}${cmpDrtVsRt.globalEnergyDiffPct.toFixed(2)}%`,
             `${cmpPtVsRt.globalEnergyDiffPct >= 0 ? '+' : ''}${cmpPtVsRt.globalEnergyDiffPct.toFixed(2)}%`,
-            "Вклад полутеней / GI"
+            `${cmpAoVsRt.globalEnergyDiffPct >= 0 ? '+' : ''}${cmpAoVsRt.globalEnergyDiffPct.toFixed(2)}%`,
+            "Полутени / GI / Окклюзия"
         ],
         [
             "Сходство с базовым RT (PSNR / RMSE)",
             "Эталон (∞)",
             `${cmpDrtVsRt.psnr.toFixed(2)} дБ (${cmpDrtVsRt.rmse.toFixed(4)})`,
             `${cmpPtVsRt.psnr.toFixed(2)} дБ (${cmpPtVsRt.rmse.toFixed(4)})`,
+            `${cmpAoVsRt.psnr.toFixed(2)} дБ (${cmpAoVsRt.rmse.toFixed(4)})`,
             "ΔI к Whitted RT"
         ]
     ];
@@ -693,6 +793,7 @@ function updateTripleSummaryUI(triple) {
             `${envImpact.rtDeltaMs >= 0 ? '+' : ''}${envImpact.rtDeltaMs.toFixed(2)} мс (${envImpact.rtDeltaPct >= 0 ? '+' : ''}${envImpact.rtDeltaPct.toFixed(1)}%)`,
             `${envImpact.drtDeltaMs >= 0 ? '+' : ''}${envImpact.drtDeltaMs.toFixed(2)} мс (${envImpact.drtDeltaPct >= 0 ? '+' : ''}${envImpact.drtDeltaPct.toFixed(1)}%)`,
             `${envImpact.ptDeltaMs >= 0 ? '+' : ''}${envImpact.ptDeltaMs.toFixed(2)} мс (${envImpact.ptDeltaPct >= 0 ? '+' : ''}${envImpact.ptDeltaPct.toFixed(1)}%)`,
+            `${envImpact.aoDeltaMs >= 0 ? '+' : ''}${envImpact.aoDeltaMs.toFixed(2)} мс (${envImpact.aoDeltaPct >= 0 ? '+' : ''}${envImpact.aoDeltaPct.toFixed(1)}%)`,
             `ΔE_IBL PT: ${envImpact.ptEnergyGainPct >= 0 ? '+' : ''}${envImpact.ptEnergyGainPct.toFixed(2)}%`
         ]);
     }
@@ -701,8 +802,9 @@ function updateTripleSummaryUI(triple) {
     const aabbRt = computeAabbStats(rt, currentScene);
     const aabbDrt = computeAabbStats(drt, currentScene);
     const aabbPt = computeAabbStats(pt, currentScene);
+    const aabbAo = computeAabbStats(ao, currentScene);
 
-    if (aabbRt && aabbDrt && aabbPt) {
+    if (aabbRt && aabbDrt && aabbPt && aabbAo) {
         const bvhOn = isBvhEnabled();
         rows.push(
             [
@@ -710,20 +812,23 @@ function updateTripleSummaryUI(triple) {
                 aabbRt.aabbTests.toLocaleString(),
                 aabbDrt.aabbTests.toLocaleString(),
                 aabbPt.aabbTests.toLocaleString(),
-                `×${(aabbDrt.aabbTests / Math.max(1, aabbRt.aabbTests)).toFixed(1)} / ×${(aabbPt.aabbTests / Math.max(1, aabbRt.aabbTests)).toFixed(1)}`
+                aabbAo.aabbTests.toLocaleString(),
+                `×${(aabbDrt.aabbTests / Math.max(1, aabbRt.aabbTests)).toFixed(1)} / ×${(aabbPt.aabbTests / Math.max(1, aabbRt.aabbTests)).toFixed(1)} / ×${(aabbAo.aabbTests / Math.max(1, aabbRt.aabbTests)).toFixed(1)}`
             ],
             [
                 "Тесты пересечения «луч–треугольник» (Δ)",
                 aabbRt.triangleTests.toLocaleString(),
                 aabbDrt.triangleTests.toLocaleString(),
                 aabbPt.triangleTests.toLocaleString(),
-                `×${(aabbDrt.triangleTests / Math.max(1, aabbRt.triangleTests)).toFixed(1)} / ×${(aabbPt.triangleTests / Math.max(1, aabbRt.triangleTests)).toFixed(1)}`
+                aabbAo.triangleTests.toLocaleString(),
+                `×${(aabbDrt.triangleTests / Math.max(1, aabbRt.triangleTests)).toFixed(1)} / ×${(aabbPt.triangleTests / Math.max(1, aabbRt.triangleTests)).toFixed(1)} / ×${(aabbAo.triangleTests / Math.max(1, aabbRt.triangleTests)).toFixed(1)}`
             ],
             [
                 bvhOn ? "Отсечено треугольников (BVH)" : "Отсечено треугольников (AABB)",
                 `${aabbRt.cullPct.toFixed(1)}% (${aabbRt.speedupFactor.toFixed(2)}×)`,
                 `${aabbDrt.cullPct.toFixed(1)}% (${aabbDrt.speedupFactor.toFixed(2)}×)`,
                 `${aabbPt.cullPct.toFixed(1)}% (${aabbPt.speedupFactor.toFixed(2)}×)`,
+                `${aabbAo.cullPct.toFixed(1)}% (${aabbAo.speedupFactor.toFixed(2)}×)`,
                 bvhOn ? "Ускорение BVH" : "Линейный перебор Δ"
             ]
         );
@@ -735,12 +840,13 @@ function updateTripleSummaryUI(triple) {
             <td class="py-2 px-3 text-pink-500">${r[1]}</td>
             <td class="py-2 px-3 text-violet-500">${r[2]}</td>
             <td class="py-2 px-3 text-amber-500">${r[3]}</td>
-            <td class="py-2 px-3 text-[var(--text-muted)]">${r[4]}</td>
+            <td class="py-2 px-3 text-emerald-500">${r[4]}</td>
+            <td class="py-2 px-3 text-[var(--text-muted)]">${r[5]}</td>
         </tr>
     `).join('');
 
-    drawRaysBarChartTriple(rt, drt, pt);
-    drawTripleTimeChart(rt, drt, pt);
+    drawRaysBarChartQuad(rt, drt, pt, ao);
+    drawQuadTimeChart(rt, drt, pt, ao);
 }
 
 function getThemeColors() {
@@ -771,7 +877,7 @@ function drawRaysBarChart(mA, mB, algoA, algoB) {
     const groups = [
         { label: "Primary", valA: mA.primaryRays, valB: mB.primaryRays },
         { label: "Shadow / NEE", valA: mA.shadowRays, valB: mB.shadowRays },
-        { label: "Secondary", valA: mA.secondaryRays, valB: mB.secondaryRays },
+        { label: "Secondary & AO", valA: mA.secondaryRays, valB: mB.secondaryRays },
         { label: "Total Rays", valA: mA.totalRays, valB: mB.totalRays }
     ];
 
@@ -835,7 +941,7 @@ function drawRaysBarChart(mA, mB, algoA, algoB) {
     ctx.fillText(labelB, offsetB + 15, 15);
 }
 
-function drawRaysBarChartTriple(rt, drt, pt) {
+function drawRaysBarChartQuad(rt, drt, pt, ao) {
     if (!chartRaysCanvas) return;
     const ctx = chartRaysCanvas.getContext('2d');
     const w = chartRaysCanvas.width;
@@ -852,10 +958,10 @@ function drawRaysBarChartTriple(rt, drt, pt) {
     const plotH = h - padTop - padBottom;
 
     const groups = [
-        { label: "Primary", vals: [rt.primaryRays, drt.primaryRays, pt.primaryRays] },
-        { label: "Shadow / NEE", vals: [rt.shadowRays, drt.shadowRays, pt.shadowRays] },
-        { label: "Secondary", vals: [rt.secondaryRays, drt.secondaryRays, pt.secondaryRays] },
-        { label: "Total Rays", vals: [rt.totalRays, drt.totalRays, pt.totalRays] }
+        { label: "Primary", vals: [rt.primaryRays, drt.primaryRays, pt.primaryRays, ao.primaryRays] },
+        { label: "Shadow / NEE", vals: [rt.shadowRays, drt.shadowRays, pt.shadowRays, ao.shadowRays] },
+        { label: "Secondary & AO", vals: [rt.secondaryRays, drt.secondaryRays, pt.secondaryRays, ao.secondaryRays] },
+        { label: "Total Rays", vals: [rt.totalRays, drt.totalRays, pt.totalRays, ao.totalRays] }
     ];
 
     const maxVal = Math.max(10, ...groups.flatMap(g => g.vals));
@@ -883,15 +989,16 @@ function drawRaysBarChartTriple(rt, drt, pt) {
     const colors = [
         BENCH_ALGORITHMS.rt.hexColor,
         BENCH_ALGORITHMS.drt.hexColor,
-        BENCH_ALGORITHMS.pt.hexColor
+        BENCH_ALGORITHMS.pt.hexColor,
+        BENCH_ALGORITHMS.ao.hexColor
     ];
     const groupWidth = plotW / groups.length;
-    const barW = Math.min(20, groupWidth * 0.22);
+    const barW = Math.min(16, groupWidth * 0.18);
     const gap = 3;
 
     groups.forEach((g, idx) => {
         const cx = padLeft + groupWidth * (idx + 0.5);
-        const totalW = barW * 3 + gap * 2;
+        const totalW = barW * 4 + gap * 3;
         const startX = cx - totalW / 2;
 
         g.vals.forEach((val, bIdx) => {
@@ -908,8 +1015,9 @@ function drawRaysBarChartTriple(rt, drt, pt) {
 
     const legendItems = [
         { color: colors[0], text: 'Whitted RT' },
-        { color: colors[1], text: `DRT (${drt.spp} SPP)` },
-        { color: colors[2], text: `PT (${pt.spp} SPP)` }
+        { color: colors[1], text: `DRT (${drt.spp})` },
+        { color: colors[2], text: `PT (${pt.spp})` },
+        { color: colors[3], text: `RTAO (${ao.spp})` }
     ];
 
     let lx = padLeft;
@@ -920,11 +1028,11 @@ function drawRaysBarChartTriple(rt, drt, pt) {
         ctx.fillRect(lx, 6, 10, 10);
         ctx.fillStyle = theme.textMain;
         ctx.fillText(item.text, lx + 14, 15);
-        lx += ctx.measureText(item.text).width + 28;
+        lx += ctx.measureText(item.text).width + 24;
     });
 }
 
-function drawTripleTimeChart(rt, drt, pt) {
+function drawQuadTimeChart(rt, drt, pt, ao) {
     if (!chartConvCanvas) return;
     const ctx = chartConvCanvas.getContext('2d');
     const w = chartConvCanvas.width;
@@ -934,14 +1042,14 @@ function drawTripleTimeChart(rt, drt, pt) {
     const titleEl = document.getElementById('chart-conv-title');
     const subEl = document.getElementById('chart-conv-subtitle');
     if (titleEl) titleEl.innerText = 'Сравнение времени рендера (мс) и скорости (MRays/s)';
-    if (subEl) subEl.innerText = `RT (1 SPP) vs DRT (${drt.spp} SPP) vs PT (${pt.spp} SPP)`;
+    if (subEl) subEl.innerText = `RT (1) vs DRT (${drt.spp}) vs PT (${pt.spp}) vs RTAO (${ao.spp})`;
 
     ctx.clearRect(0, 0, w, h);
 
     const padLeft = 128;
-    const padRight = 98;
-    const padTop = 26;
-    const padBottom = 26;
+    const padRight = 104;
+    const padTop = 20;
+    const padBottom = 20;
     const plotW = w - padLeft - padRight;
     const plotH = h - padTop - padBottom;
 
@@ -963,12 +1071,18 @@ function drawTripleTimeChart(rt, drt, pt) {
             ms: Math.max(0.01, pt.renderTimeMs),
             mRays: pt.totalRays / (Math.max(0.01, pt.renderTimeMs) * 1000.0),
             color: BENCH_ALGORITHMS.pt.hexColor
+        },
+        {
+            label: `RTAO (${ao.spp} SPP)`,
+            ms: Math.max(0.01, ao.renderTimeMs),
+            mRays: ao.totalRays / (Math.max(0.01, ao.renderTimeMs) * 1000.0),
+            color: BENCH_ALGORITHMS.ao.hexColor
         }
     ];
 
     const maxMs = Math.max(1, ...items.map(it => it.ms));
     const rowH = plotH / items.length;
-    const barH = Math.min(26, rowH * 0.52);
+    const barH = Math.min(22, rowH * 0.54);
 
     ctx.strokeStyle = theme.border;
     ctx.beginPath();
@@ -1163,9 +1277,9 @@ async function runEngineWithBudget(tracer, algo, mode, goalSpp, budgetMs, scene,
     return { metrics, rgba };
 }
 
-async function runTripleSweep() {
+async function runQuadSweep() {
     const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS["640x360"];
-    ensureTracers(res.width, res.height, 'rt', 'drt', 'pt');
+    ensureTracers(res.width, res.height, 'rt', 'drt', 'pt', 'ao');
 
     const { spheresVector, meshesVector, lightsVector, scene } = buildSceneVectors(sceneSelect.value);
     const bg = hexToVec3f(scene.bgColor);
@@ -1175,10 +1289,11 @@ async function runTripleSweep() {
     const envAbCheck = document.getElementById('bench-env-ab');
     const measureEnvAb = Boolean(envState && envState.enabled && envAbCheck && envAbCheck.checked);
 
-    const runTripleSequence = async (startPct, spanPct, prefix, liveDraw) => {
-        const sRt = spanPct * 0.12;
-        const sDrt = spanPct * 0.44;
-        const sPt = spanPct - sRt - sDrt;
+    const runQuadSequence = async (startPct, spanPct, prefix, liveDraw) => {
+        const sRt = spanPct * 0.10;
+        const sDrt = spanPct * 0.30;
+        const sPt = spanPct * 0.30;
+        const sAo = spanPct - sRt - sDrt - sPt;
 
         const rRt = await runEngineWithBudget(
             benchTracerA, BENCH_ALGORITHMS.rt, 'standard', 1, 0,
@@ -1201,50 +1316,63 @@ async function runTripleSweep() {
         );
         if (cancelRequested) return null;
 
-        return { rRt, rDrt, rPt };
+        const rAo = await runEngineWithBudget(
+            benchTracerD, BENCH_ALGORITHMS.ao, 'standard', goalSpp, 0,
+            scene, bg, spheresVector, meshesVector, lightsVector,
+            res.width, res.height, ctxD, startPct + sRt + sDrt + sPt, sAo, prefix, liveDraw
+        );
+        if (cancelRequested) return null;
+
+        return { rRt, rDrt, rPt, rAo };
     };
 
     try {
-        let solidTriple = null;
+        let solidQuad = null;
 
         if (measureEnvAb) {
-            setProgress(4, 'Базовый запуск 3-в-1 (сплошной фон)...');
+            setProgress(4, 'Базовый запуск 4-в-1 (сплошной фон)...');
             benchTracerA.setEnvironmentParams(false, envState.intensity, envState.rotationDeg);
             benchTracerB.setEnvironmentParams(false, envState.intensity, envState.rotationDeg);
             benchTracerC.setEnvironmentParams(false, envState.intensity, envState.rotationDeg);
+            benchTracerD.setEnvironmentParams(false, envState.intensity, envState.rotationDeg);
             await nextFrame();
 
-            solidTriple = await runTripleSequence(4, 44, '[Solid] ', false);
-            if (cancelRequested || !solidTriple) return;
+            solidQuad = await runQuadSequence(4, 44, '[Solid] ', false);
+            if (cancelRequested || !solidQuad) return;
 
             benchTracerA.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
             benchTracerB.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
             benchTracerC.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
+            benchTracerD.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
         }
 
         const startPct = measureEnvAb ? 50 : 6;
         const spanPct = measureEnvAb ? 48 : 92;
 
-        const mainTriple = await runTripleSequence(startPct, spanPct, measureEnvAb ? '[IBL] ' : '', true);
-        if (cancelRequested || !mainTriple) return;
+        const mainQuad = await runQuadSequence(startPct, spanPct, measureEnvAb ? '[IBL] ' : '', true);
+        if (cancelRequested || !mainQuad) return;
 
-        putRgbaToCanvas(ctxA, mainTriple.rRt.rgba, res.width, res.height);
-        putRgbaToCanvas(ctxB, mainTriple.rDrt.rgba, res.width, res.height);
-        putRgbaToCanvas(ctxDiff, mainTriple.rPt.rgba, res.width, res.height);
+        putRgbaToCanvas(ctxA, mainQuad.rRt.rgba, res.width, res.height);
+        putRgbaToCanvas(ctxB, mainQuad.rDrt.rgba, res.width, res.height);
+        putRgbaToCanvas(ctxDiff, mainQuad.rPt.rgba, res.width, res.height);
+        putRgbaToCanvas(ctxD, mainQuad.rAo.rgba, res.width, res.height);
 
-        const cmpDrtVsRt = computeImageComparison(mainTriple.rRt.rgba, mainTriple.rDrt.rgba, res.width, res.height, false);
-        const cmpPtVsRt = computeImageComparison(mainTriple.rRt.rgba, mainTriple.rPt.rgba, res.width, res.height, false);
+        const cmpDrtVsRt = computeImageComparison(mainQuad.rRt.rgba, mainQuad.rDrt.rgba, res.width, res.height, false);
+        const cmpPtVsRt = computeImageComparison(mainQuad.rRt.rgba, mainQuad.rPt.rgba, res.width, res.height, false);
+        const cmpAoVsRt = computeImageComparison(mainQuad.rRt.rgba, mainQuad.rAo.rgba, res.width, res.height, false);
 
         let envImpact = null;
-        if (solidTriple) {
-            const rtDeltaMs = mainTriple.rRt.metrics.renderTimeMs - solidTriple.rRt.metrics.renderTimeMs;
-            const rtDeltaPct = (rtDeltaMs / Math.max(0.01, solidTriple.rRt.metrics.renderTimeMs)) * 100.0;
-            const drtDeltaMs = mainTriple.rDrt.metrics.renderTimeMs - solidTriple.rDrt.metrics.renderTimeMs;
-            const drtDeltaPct = (drtDeltaMs / Math.max(0.01, solidTriple.rDrt.metrics.renderTimeMs)) * 100.0;
-            const ptDeltaMs = mainTriple.rPt.metrics.renderTimeMs - solidTriple.rPt.metrics.renderTimeMs;
-            const ptDeltaPct = (ptDeltaMs / Math.max(0.01, solidTriple.rPt.metrics.renderTimeMs)) * 100.0;
+        if (solidQuad) {
+            const rtDeltaMs = mainQuad.rRt.metrics.renderTimeMs - solidQuad.rRt.metrics.renderTimeMs;
+            const rtDeltaPct = (rtDeltaMs / Math.max(0.01, solidQuad.rRt.metrics.renderTimeMs)) * 100.0;
+            const drtDeltaMs = mainQuad.rDrt.metrics.renderTimeMs - solidQuad.rDrt.metrics.renderTimeMs;
+            const drtDeltaPct = (drtDeltaMs / Math.max(0.01, solidQuad.rDrt.metrics.renderTimeMs)) * 100.0;
+            const ptDeltaMs = mainQuad.rPt.metrics.renderTimeMs - solidQuad.rPt.metrics.renderTimeMs;
+            const ptDeltaPct = (ptDeltaMs / Math.max(0.01, solidQuad.rPt.metrics.renderTimeMs)) * 100.0;
+            const aoDeltaMs = mainQuad.rAo.metrics.renderTimeMs - solidQuad.rAo.metrics.renderTimeMs;
+            const aoDeltaPct = (aoDeltaMs / Math.max(0.01, solidQuad.rAo.metrics.renderTimeMs)) * 100.0;
 
-            const envEnergyCmp = computeImageComparison(solidTriple.rPt.rgba, mainTriple.rPt.rgba, res.width, res.height, false);
+            const envEnergyCmp = computeImageComparison(solidQuad.rPt.rgba, mainQuad.rPt.rgba, res.width, res.height, false);
             envImpact = {
                 rtDeltaMs,
                 rtDeltaPct,
@@ -1252,23 +1380,27 @@ async function runTripleSweep() {
                 drtDeltaPct,
                 ptDeltaMs,
                 ptDeltaPct,
+                aoDeltaMs,
+                aoDeltaPct,
                 ptEnergyGainPct: envEnergyCmp.globalEnergyDiffPct
             };
         }
 
-        lastRunMode = 'triple';
-        lastTripleData = {
-            rt: mainTriple.rRt.metrics,
-            drt: mainTriple.rDrt.metrics,
-            pt: mainTriple.rPt.metrics,
+        lastRunMode = 'quad';
+        lastQuadData = {
+            rt: mainQuad.rRt.metrics,
+            drt: mainQuad.rDrt.metrics,
+            pt: mainQuad.rPt.metrics,
+            ao: mainQuad.rAo.metrics,
             cmpDrtVsRt,
             cmpPtVsRt,
+            cmpAoVsRt,
             envImpact
         };
 
-        updateTripleSummaryUI(lastTripleData);
+        updateQuadSummaryUI(lastQuadData);
         updateSceneSummary();
-        setProgress(100, 'Сводный запуск 3-в-1 завершён');
+        setProgress(100, 'Сводный запуск 4-в-1 завершён');
     } finally {
         spheresVector.delete();
         meshesVector.delete();
@@ -1312,7 +1444,7 @@ async function runSinglePassPair(mode, algoA, algoB, scene, bg, spheresVector, m
 async function runStandardOrEqualTime(mode) {
     const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS["640x360"];
     const { algoA, algoB } = getSelectedAlgos();
-    ensureTracers(res.width, res.height, algoA.key, algoB.key, null);
+    ensureTracers(res.width, res.height, algoA.key, algoB.key, null, null);
 
     const { spheresVector, meshesVector, lightsVector, scene } = buildSceneVectors(sceneSelect.value);
     const bg = hexToVec3f(scene.bgColor);
@@ -1413,7 +1545,7 @@ async function computeGroundTruthRgba(tracer, algo, gtSpp, scene, bg, spheresVec
 async function runConvergenceSweep() {
     const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS["640x360"];
     const { algoA, algoB } = getSelectedAlgos();
-    ensureTracers(res.width, res.height, algoA.key, algoB.key, null);
+    ensureTracers(res.width, res.height, algoA.key, algoB.key, null, null);
 
     const { spheresVector, meshesVector, lightsVector, scene } = buildSceneVectors(sceneSelect.value);
     const bg = hexToVec3f(scene.bgColor);
@@ -1572,8 +1704,8 @@ async function startBenchmark() {
 
     try {
         const mode = modeSelect.value;
-        if (mode === 'triple') {
-            await runTripleSweep();
+        if (mode === 'quad') {
+            await runQuadSweep();
         } else if (mode === 'convergence') {
             await runConvergenceSweep();
         } else {
@@ -1601,33 +1733,38 @@ function exportBenchmarkCsv() {
         ? `${envState.label} (поворот ${envState.rotationDeg}°, яркость ${envState.intensity.toFixed(1)})`
         : 'Сплошной цвет';
     const { aperture, focalDistance } = getDrtLensParams();
+    const ao = getRtaoParams();
+    const aoMeta = `R_max=${ao.maxDistance.toFixed(1)};AO_лучей=${ao.aoRaysPerHit};Выборка=${ao.samplingMode === 0 ? 'Cosine' : 'Uniform'};Falloff=${ao.falloffPower.toFixed(1)}`;
 
-    if (lastRunMode === 'triple' && lastTripleData) {
-        const { rt, drt, pt, cmpDrtVsRt, cmpPtVsRt, envImpact } = lastTripleData;
+    if (lastRunMode === 'quad' && lastQuadData) {
+        const { rt, drt, pt, ao: aoMetrics, cmpDrtVsRt, cmpPtVsRt, cmpAoVsRt, envImpact } = lastQuadData;
         const aabbRt = computeAabbStats(rt, scene);
         const aabbDrt = computeAabbStats(drt, scene);
         const aabbPt = computeAabbStats(pt, scene);
+        const aabbAo = computeAabbStats(aoMetrics, scene);
 
         const lines = [
-            `Сцена;${sceneName};Разрешение;${activeWidth}x${activeHeight};Ускорение мешей;${accelLabel};Окружение;${envLabel};Диафрагма DRT;${aperture.toFixed(2)};Фокус DRT;${focalDistance.toFixed(1)}`,
+            `Сцена;${sceneName};Разрешение;${activeWidth}x${activeHeight};Ускорение мешей;${accelLabel};Окружение;${envLabel};Диафрагма DRT;${aperture.toFixed(2)};Фокус DRT;${focalDistance.toFixed(1)};RTAO;${aoMeta}`,
             '',
-            'Алгоритм;SPP;Время (мс);FPS;Primary лучи;Shadow лучи;Secondary лучи;Всего лучей;IBL выборки;Проверок пересечения;MRays/s;AABB тесты;Треугольные тесты;Отсечено AABB (%)',
+            'Алгоритм;SPP;Время (мс);FPS;Primary лучи;Shadow лучи;Secondary/AO лучи;Всего лучей;IBL выборки;Проверок пересечения;MRays/s;AABB тесты;Треугольные тесты;Отсечено AABB (%)',
             formatMetricCsvLine('Whitted Ray Tracing', rt, aabbRt),
             formatMetricCsvLine('Distribution Ray Tracing', drt, aabbDrt),
             formatMetricCsvLine('Path Tracing', pt, aabbPt),
+            formatMetricCsvLine('Ray-Traced Ambient Occlusion', aoMetrics, aabbAo),
             '',
             'Фотометрическое сравнение с базовым Whitted RT',
             'Сравниваемый алгоритм;Разница энергии ΔE (%);RMSE к RT;PSNR к RT (дБ)',
             `Distribution Ray Tracing;${cmpDrtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpDrtVsRt.rmse.toFixed(5)};${cmpDrtVsRt.psnr.toFixed(2)}`,
-            `Path Tracing;${cmpPtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpPtVsRt.rmse.toFixed(5)};${cmpPtVsRt.psnr.toFixed(2)}`
+            `Path Tracing;${cmpPtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpPtVsRt.rmse.toFixed(5)};${cmpPtVsRt.psnr.toFixed(2)}`,
+            `Ray-Traced Ambient Occlusion;${cmpAoVsRt.globalEnergyDiffPct.toFixed(2)};${cmpAoVsRt.rmse.toFixed(5)};${cmpAoVsRt.psnr.toFixed(2)}`
         ];
 
         if (envImpact) {
             lines.push(
                 '',
                 'Влияние карты окружения IBL (ΔT к сплошному фону)',
-                'ΔT RT (мс);ΔT RT (%);ΔT DRT (мс);ΔT DRT (%);ΔT PT (мс);ΔT PT (%);Световой вклад IBL PT ΔE (%)',
-                `${envImpact.rtDeltaMs.toFixed(2)};${envImpact.rtDeltaPct.toFixed(2)};${envImpact.drtDeltaMs.toFixed(2)};${envImpact.drtDeltaPct.toFixed(2)};${envImpact.ptDeltaMs.toFixed(2)};${envImpact.ptDeltaPct.toFixed(2)};${envImpact.ptEnergyGainPct.toFixed(2)}`
+                'ΔT RT (мс);ΔT RT (%);ΔT DRT (мс);ΔT DRT (%);ΔT PT (мс);ΔT PT (%);ΔT RTAO (мс);ΔT RTAO (%);Световой вклад IBL PT ΔE (%)',
+                `${envImpact.rtDeltaMs.toFixed(2)};${envImpact.rtDeltaPct.toFixed(2)};${envImpact.drtDeltaMs.toFixed(2)};${envImpact.drtDeltaPct.toFixed(2)};${envImpact.ptDeltaMs.toFixed(2)};${envImpact.ptDeltaPct.toFixed(2)};${envImpact.aoDeltaMs.toFixed(2)};${envImpact.aoDeltaPct.toFixed(2)};${envImpact.ptEnergyGainPct.toFixed(2)}`
             );
         }
 
@@ -1635,10 +1772,10 @@ function exportBenchmarkCsv() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `benchmark_3in1_${sceneSelect.value}_${activeWidth}x${activeHeight}.csv`;
+        a.download = `benchmark_4in1_${sceneSelect.value}_${activeWidth}x${activeHeight}.csv`;
         a.click();
         URL.revokeObjectURL(url);
-        window.Toast?.success('CSV-отчёт 3-в-1 выгружен');
+        window.Toast?.success('CSV-отчёт 4-в-1 выгружен');
         return;
     }
 
@@ -1650,12 +1787,14 @@ function exportBenchmarkCsv() {
     const aabbA = computeAabbStats(lastMetricsA, scene);
     const aabbB = computeAabbStats(lastMetricsB, scene);
     const usesDrt = lastAlgoA.key === 'drt' || lastAlgoB.key === 'drt';
+    const usesAo = lastAlgoA.key === 'ao' || lastAlgoB.key === 'ao';
     const drtHeader = usesDrt ? `;Диафрагма DRT;${aperture.toFixed(2)};Фокус DRT;${focalDistance.toFixed(1)}` : '';
+    const aoHeader = usesAo ? `;RTAO;${aoMeta}` : '';
 
     const lines = [
-        `Сцена;${sceneName};Разрешение;${activeWidth}x${activeHeight};Ускорение мешей;${accelLabel};Окружение;${envLabel}${drtHeader}`,
+        `Сцена;${sceneName};Разрешение;${activeWidth}x${activeHeight};Ускорение мешей;${accelLabel};Окружение;${envLabel}${drtHeader}${aoHeader}`,
         '',
-        'Алгоритм;SPP;Время (мс);FPS;Primary лучи;Shadow лучи;Secondary лучи;Всего лучей;IBL выборки;Проверок пересечения;MRays/s;AABB тесты;Треугольные тесты;Отсечено AABB (%)',
+        'Алгоритм;SPP;Время (мс);FPS;Primary лучи;Shadow лучи;Secondary/AO лучи;Всего лучей;IBL выборки;Проверок пересечения;MRays/s;AABB тесты;Треугольные тесты;Отсечено AABB (%)',
         formatMetricCsvLine(lastAlgoA.name, lastMetricsA, aabbA),
         formatMetricCsvLine(lastAlgoB.name, lastMetricsB, aabbB)
     ];
@@ -1724,7 +1863,7 @@ function updateSceneSummary() {
     }
 }
 
-function syncLensControlsWithScene(sceneKey) {
+function syncSceneParamsControls(sceneKey) {
     const scene = BENCH_SCENES[sceneKey];
     if (!scene) return;
     if (apertureSlider && scene.aperture !== undefined) {
@@ -1734,6 +1873,10 @@ function syncLensControlsWithScene(sceneKey) {
     if (focusSlider && scene.focalDistance !== undefined) {
         focusSlider.value = scene.focalDistance.toFixed(1);
         if (focusLabel) focusLabel.innerText = scene.focalDistance.toFixed(1);
+    }
+    if (aoDistSlider && scene.aoMaxDistance !== undefined) {
+        aoDistSlider.value = scene.aoMaxDistance.toFixed(1);
+        if (aoDistLabel) aoDistLabel.innerText = scene.aoMaxDistance.toFixed(1);
     }
 }
 
@@ -1832,6 +1975,7 @@ function bindBenchmarkEnvironmentControls() {
         if (benchTracerA) window.TextureManager.syncTracerEnvironmentParamsOnly(benchTracerA);
         if (benchTracerB) window.TextureManager.syncTracerEnvironmentParamsOnly(benchTracerB);
         if (benchTracerC) window.TextureManager.syncTracerEnvironmentParamsOnly(benchTracerC);
+        if (benchTracerD) window.TextureManager.syncTracerEnvironmentParamsOnly(benchTracerD);
     };
 
     envRotInput?.addEventListener('input', handleEnvSlider);
@@ -1845,7 +1989,7 @@ bindBenchmarkEnvironmentControls();
 
 algoASelect?.addEventListener('change', () => {
     if (algoBSelect && algoASelect.value === algoBSelect.value) {
-        const fallback = ['rt', 'drt', 'pt'].find(k => k !== algoASelect.value);
+        const fallback = ['rt', 'drt', 'pt', 'ao'].find(k => k !== algoASelect.value);
         if (fallback) algoBSelect.value = fallback;
     }
     updateModeAndHeadersUI();
@@ -1853,7 +1997,7 @@ algoASelect?.addEventListener('change', () => {
 
 algoBSelect?.addEventListener('change', () => {
     if (algoASelect && algoASelect.value === algoBSelect.value) {
-        const fallback = ['rt', 'drt', 'pt'].find(k => k !== algoBSelect.value);
+        const fallback = ['rt', 'drt', 'pt', 'ao'].find(k => k !== algoBSelect.value);
         if (fallback) algoASelect.value = fallback;
     }
     updateModeAndHeadersUI();
@@ -1875,17 +2019,32 @@ focusSlider?.addEventListener('input', () => {
     if (focusLabel) focusLabel.innerText = parseFloat(focusSlider.value).toFixed(1);
 });
 
+aoDistSlider?.addEventListener('input', () => {
+    if (aoDistLabel) aoDistLabel.innerText = parseFloat(aoDistSlider.value).toFixed(1);
+});
+
+aoRaysSlider?.addEventListener('input', () => {
+    if (aoRaysLabel) aoRaysLabel.innerText = aoRaysSlider.value;
+});
+
+aoFalloffSlider?.addEventListener('input', () => {
+    const v = parseFloat(aoFalloffSlider.value);
+    if (aoFalloffLabel) {
+        aoFalloffLabel.innerText = v <= 0.01 ? '0.0 (Any-Hit)' : v.toFixed(1);
+    }
+});
+
 modeSelect.addEventListener('change', () => {
     const mode = modeSelect.value;
     modeHint.innerText = BENCH_MODE_HINTS[mode] || '';
-    document.getElementById('group-standard-spp').classList.toggle('hidden', mode !== 'standard' && mode !== 'triple');
+    document.getElementById('group-standard-spp').classList.toggle('hidden', mode !== 'standard' && mode !== 'quad');
     document.getElementById('group-equal-time').classList.toggle('hidden', mode !== 'equal_time');
     document.getElementById('group-convergence').classList.toggle('hidden', mode !== 'convergence');
     updateModeAndHeadersUI();
 });
 
 sceneSelect.addEventListener('change', () => {
-    syncLensControlsWithScene(sceneSelect.value);
+    syncSceneParamsControls(sceneSelect.value);
     syncEnvironmentSelectWithScene(sceneSelect.value);
     updateSceneSummary();
 });
@@ -1909,9 +2068,9 @@ btnExportCsv.addEventListener('click', exportBenchmarkCsv);
 
 document.getElementById('theme-toggle')?.addEventListener('click', () => {
     setTimeout(() => {
-        if (lastRunMode === 'triple' && lastTripleData) {
-            drawRaysBarChartTriple(lastTripleData.rt, lastTripleData.drt, lastTripleData.pt);
-            drawTripleTimeChart(lastTripleData.rt, lastTripleData.drt, lastTripleData.pt);
+        if (lastRunMode === 'quad' && lastQuadData) {
+            drawRaysBarChartQuad(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
+            drawQuadTimeChart(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
         } else {
             if (lastMetricsA && lastMetricsB) {
                 drawRaysBarChart(lastMetricsA, lastMetricsB, lastAlgoA, lastAlgoB);
@@ -1929,8 +2088,8 @@ window.Module = {
         try {
             const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS["640x360"];
             updateModeAndHeadersUI();
-            ensureTracers(res.width, res.height, 'rt', 'drt', 'pt');
-            syncLensControlsWithScene(sceneSelect.value);
+            ensureTracers(res.width, res.height, 'rt', 'drt', 'pt', 'ao');
+            syncSceneParamsControls(sceneSelect.value);
             syncEnvironmentSelectWithScene(sceneSelect.value);
             updateSceneSummary();
             startBenchmark();

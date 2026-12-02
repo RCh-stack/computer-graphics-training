@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>VirtualLab — Сравнительный бенчмарк RT / DRT / PT</title>
+    <title>VirtualLab — Сравнительный бенчмарк RT / DRT / PT / RTAO</title>
     <link rel="stylesheet" href="../style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 </head>
@@ -20,7 +20,7 @@
             <div class="flex items-center space-x-2">
                 <span class="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse"></span>
                 <h1 class="text-base font-extrabold tracking-wide text-[var(--text-main)]">
-                    BenchLab <span class="text-xs font-semibold text-blue-500">RT / DRT / PT Analytics</span>
+                    BenchLab <span class="text-xs font-semibold text-blue-500">RT / DRT / PT / RTAO Analytics</span>
                 </h1>
             </div>
         </div>
@@ -58,14 +58,14 @@
                     </label>
 
                     <select id="bench-mode" class="ui-select w-full px-3 py-2 text-xs font-semibold text-blue-500 cursor-pointer">
-                        <option value="triple" selected>1. Сводный запуск 3-в-1 (RT + DRT + PT)</option>
+                        <option value="quad" selected>1. Сводный запуск 4-в-1 (RT + DRT + PT + RTAO)</option>
                         <option value="standard">2. Сравнение пары (A vs B при N SPP)</option>
                         <option value="equal_time">3. Равный бюджет времени (Equal-Time)</option>
                         <option value="convergence">4. Анализ сходимости (SPP 1 → 256)</option>
                     </select>
 
                     <p id="bench-mode-hint" class="text-[11px] text-[var(--text-muted)] leading-relaxed pt-1">
-                        Последовательный запуск всех трёх алгоритмов (Whitted RT, Distribution RT, Path Tracing) на одной сцене с выводом в единую сводную таблицу.
+                        Последовательный запуск всех четырёх алгоритмов (Whitted RT, Distribution RT, Path Tracing, RTAO) на одной сцене с выводом в единую сводную таблицу.
                     </p>
                 </div>
 
@@ -85,15 +85,17 @@
                             <option value="rt" selected>Whitted Ray Tracing (1 SPP)</option>
                             <option value="drt">Distribution Ray Tracing (Cook)</option>
                             <option value="pt">Path Tracing (Monte Carlo GI)</option>
+                            <option value="ao">Ray-Traced Ambient Occlusion (RTAO)</option>
                         </select>
                     </div>
 
                     <div class="space-y-1.5">
                         <div class="text-[10px] font-mono text-[var(--text-muted)]">Алгоритм B (Сравниваемый / Правый):</div>
-                        <select id="bench-algo-b" class="ui-select w-full px-3 py-1.5 text-xs font-semibold text-violet-500 cursor-pointer">
+                        <select id="bench-algo-b" class="ui-select w-full px-3 py-1.5 text-xs font-semibold text-emerald-500 cursor-pointer">
                             <option value="rt">Whitted Ray Tracing (1 SPP)</option>
-                            <option value="drt" selected>Distribution Ray Tracing (Cook)</option>
+                            <option value="drt">Distribution Ray Tracing (Cook)</option>
                             <option value="pt">Path Tracing (Monte Carlo GI)</option>
+                            <option value="ao" selected>Ray-Traced Ambient Occlusion (RTAO)</option>
                         </select>
                     </div>
                 </div>
@@ -113,6 +115,7 @@
                         <option value="obj_cornell">7. 3D-модели (.obj): Корнельская комната</option>
                         <option value="obj_highpoly_torus">8. Высокополигональный меш (.obj, 2048 Δ)</option>
                         <option value="textures_ibl">9. Текстуры и панорама IBL (Checker & Marble)</option>
+                        <option value="ao_crevices">10. Контактные тени и углы (RTAO Showcase)</option>
                     </select>
 
                     <div id="scene-summary" class="ui-subcard p-2.5 text-[11px] font-mono text-[var(--text-muted)] leading-relaxed">
@@ -150,6 +153,53 @@
                             <span id="val-bench-focus" class="text-violet-500 font-bold">11.5</span>
                         </div>
                         <input type="range" id="bench-focus" min="2.0" max="25.0" step="0.5" value="11.5" class="w-full accent-violet-500 cursor-pointer">
+                    </div>
+                </div>
+
+                <div id="group-rtao-params" class="space-y-2.5 pt-3 ui-divider-t">
+                    <div class="text-[11px] font-bold text-emerald-500 uppercase tracking-wider">
+                        Окклюзия окружения (RTAO)
+                    </div>
+
+                    <div class="space-y-1">
+                        <div class="text-[10px] font-mono text-[var(--text-muted)]">Режим вывода RTAO:</div>
+                        <select id="bench-ao-output" class="ui-select w-full px-3 py-1.5 text-xs font-semibold text-emerald-500 cursor-pointer">
+                            <option value="1" selected>AO × Прямое освещение (Composite)</option>
+                            <option value="0">Чистый фактор доступности (AO Mask)</option>
+                            <option value="2">Сравнение с плоским Ambient</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-mono text-[var(--text-main)] mb-1">
+                            <span>Радиус (R_max):</span>
+                            <span id="val-bench-ao-dist" class="text-emerald-500 font-bold">4.5</span>
+                        </div>
+                        <input type="range" id="bench-ao-dist" min="0.5" max="12.0" step="0.5" value="4.5" class="w-full accent-emerald-500 cursor-pointer">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-mono text-[var(--text-main)] mb-1">
+                            <span>AO-лучей на попадание:</span>
+                            <span id="val-bench-ao-rays" class="text-emerald-500 font-bold">8</span>
+                        </div>
+                        <input type="range" id="bench-ao-rays" min="1" max="32" step="1" value="8" class="w-full accent-emerald-500 cursor-pointer">
+                    </div>
+
+                    <div class="space-y-1">
+                        <div class="text-[10px] font-mono text-[var(--text-muted)]">Выборка по полусфере:</div>
+                        <select id="bench-ao-sampling" class="ui-select w-full px-3 py-1.5 text-xs font-semibold text-[var(--text-main)] cursor-pointer">
+                            <option value="0" selected>Cosine-Weighted (Косинусное)</option>
+                            <option value="1">Uniform Hemisphere (Равномерное)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-xs font-mono text-[var(--text-main)] mb-1">
+                            <span>Затухание (Falloff):</span>
+                            <span id="val-bench-ao-falloff" class="text-emerald-500 font-bold">0.0 (Any-Hit)</span>
+                        </div>
+                        <input type="range" id="bench-ao-falloff" min="0.0" max="3.0" step="0.5" value="0.0" class="w-full accent-emerald-500 cursor-pointer">
                     </div>
                 </div>
 
@@ -267,15 +317,15 @@
         </aside>
 
         <main class="flex-1 bg-[var(--bg-main)] overflow-y-auto p-4 md:p-5 space-y-5">
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div id="canvas-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div class="ui-card p-3 space-y-2">
                     <div class="flex items-center justify-between">
-                        <div class="flex items-center space-x-2">
-                            <span id="dot-algo-a" class="w-2 h-2 rounded-full bg-pink-500"></span>
-                            <span id="title-algo-a" class="text-xs font-bold">Whitted Ray Tracing</span>
+                        <div class="flex items-center space-x-2 truncate">
+                            <span id="dot-algo-a" class="w-2 h-2 rounded-full bg-pink-500 shrink-0"></span>
+                            <span id="title-algo-a" class="text-xs font-bold truncate">Whitted Ray Tracing</span>
                         </div>
 
-                        <span id="badge-algo-a-time" class="text-[11px] font-mono text-pink-500 font-bold">-- мс</span>
+                        <span id="badge-algo-a-time" class="text-[11px] font-mono text-pink-500 font-bold shrink-0">-- мс</span>
                     </div>
 
                     <div class="relative rounded-xl overflow-hidden border border-[var(--border-color)] bg-black aspect-video flex items-center justify-center">
@@ -285,12 +335,12 @@
 
                 <div class="ui-card p-3 space-y-2">
                     <div class="flex items-center justify-between">
-                        <div class="flex items-center space-x-2">
-                            <span id="dot-algo-b" class="w-2 h-2 rounded-full bg-violet-500"></span>
-                            <span id="title-algo-b" class="text-xs font-bold">Distribution Ray Tracing</span>
+                        <div class="flex items-center space-x-2 truncate">
+                            <span id="dot-algo-b" class="w-2 h-2 rounded-full bg-violet-500 shrink-0"></span>
+                            <span id="title-algo-b" class="text-xs font-bold truncate">Distribution Ray Tracing</span>
                         </div>
 
-                        <span id="badge-algo-b-time" class="text-[11px] font-mono text-violet-500 font-bold">-- мс</span>
+                        <span id="badge-algo-b-time" class="text-[11px] font-mono text-violet-500 font-bold shrink-0">-- мс</span>
                     </div>
 
                     <div class="relative rounded-xl overflow-hidden border border-[var(--border-color)] bg-black aspect-video flex items-center justify-center">
@@ -300,42 +350,57 @@
 
                 <div class="ui-card p-3 space-y-2">
                     <div class="flex items-center justify-between">
-                        <div class="flex items-center space-x-2">
-                            <span id="dot-algo-c" class="w-2 h-2 rounded-full bg-amber-500"></span>
-                            <span id="title-diff-canvas" class="text-xs font-bold">Path Tracing</span>
+                        <div class="flex items-center space-x-2 truncate">
+                            <span id="dot-algo-c" class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>
+                            <span id="title-diff-canvas" class="text-xs font-bold truncate">Path Tracing</span>
                         </div>
 
-                        <span id="badge-diff-energy" class="text-[11px] font-mono text-amber-500 font-bold">-- мс</span>
+                        <span id="badge-diff-energy" class="text-[11px] font-mono text-amber-500 font-bold shrink-0">-- мс</span>
                     </div>
 
                     <div class="relative rounded-xl overflow-hidden border border-[var(--border-color)] bg-black aspect-video flex items-center justify-center">
                         <canvas id="canvas-diff" width="640" height="360" class="w-full h-full object-contain block"></canvas>
                     </div>
                 </div>
+
+                <div id="card-algo-d" class="ui-card p-3 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center space-x-2 truncate">
+                            <span id="dot-algo-d" class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                            <span id="title-algo-d" class="text-xs font-bold truncate">Ray-Traced Ambient Occlusion</span>
+                        </div>
+
+                        <span id="badge-algo-d-time" class="text-[11px] font-mono text-emerald-500 font-bold shrink-0">-- мс</span>
+                    </div>
+
+                    <div class="relative rounded-xl overflow-hidden border border-[var(--border-color)] bg-black aspect-video flex items-center justify-center">
+                        <canvas id="canvas-algo-d" width="640" height="360" class="w-full h-full object-contain block"></canvas>
+                    </div>
+                </div>
             </div>
 
             <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div class="ui-card p-3.5">
-                    <div id="kpi-slowdown-title" class="text-[11px] text-[var(--text-muted)] font-semibold">Замедление (DRT / PT к RT)</div>
-                    <div id="kpi-slowdown" class="text-lg font-extrabold font-mono text-blue-500 mt-1">-- ×</div>
-                    <div id="kpi-slowdown-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">RT: -- | DRT: -- | PT: -- мс</div>
+                    <div id="kpi-slowdown-title" class="text-[11px] text-[var(--text-muted)] font-semibold">Замедление (DRT / PT / RTAO к RT)</div>
+                    <div id="kpi-slowdown" class="text-base font-extrabold font-mono text-blue-500 mt-1">-- / -- / --</div>
+                    <div id="kpi-slowdown-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">RT: -- | DRT: -- | PT: -- | AO: -- мс</div>
                 </div>
 
                 <div class="ui-card p-3.5">
                     <div class="text-[11px] text-[var(--text-muted)] font-semibold">Пропускная способность (MRays/s)</div>
-                    <div id="kpi-throughput" class="text-lg font-extrabold font-mono text-emerald-500 mt-1">-- / -- / --</div>
-                    <div id="kpi-throughput-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">RT / DRT / PT (MRays/s)</div>
+                    <div id="kpi-throughput" class="text-base font-extrabold font-mono text-emerald-500 mt-1">-- / -- / -- / --</div>
+                    <div id="kpi-throughput-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">RT / DRT / PT / RTAO (MRays/s)</div>
                 </div>
 
                 <div class="ui-card p-3.5">
                     <div class="text-[11px] text-[var(--text-muted)] font-semibold">Средняя стоимость луча</div>
-                    <div id="kpi-ray-cost" class="text-lg font-extrabold font-mono text-pink-500 mt-1">-- / -- / --</div>
+                    <div id="kpi-ray-cost" class="text-base font-extrabold font-mono text-pink-500 mt-1">-- / -- / -- / --</div>
                     <div id="kpi-ray-cost-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">Проверок пересечения на 1 луч</div>
                 </div>
 
                 <div class="ui-card p-3.5">
                     <div id="kpi-quality-title" class="text-[11px] text-[var(--text-muted)] font-semibold">Сходство с RT (PSNR дБ)</div>
-                    <div id="kpi-quality" class="text-lg font-extrabold font-mono text-amber-500 mt-1">-- дБ</div>
+                    <div id="kpi-quality" class="text-base font-extrabold font-mono text-amber-500 mt-1">-- / -- / -- дБ</div>
                     <div id="kpi-quality-sub" class="text-[10px] text-[var(--text-muted)] mt-0.5">RMSE: --</div>
                 </div>
             </div>
@@ -354,13 +419,14 @@
                                 <th class="py-2 px-3 text-pink-500">Whitted RT</th>
                                 <th class="py-2 px-3 text-violet-500">Distribution RT</th>
                                 <th class="py-2 px-3 text-amber-500">Path Tracing</th>
-                                <th class="py-2 px-3 text-blue-500">Отношение (DRT / PT к RT)</th>
+                                <th class="py-2 px-3 text-emerald-500">RTAO</th>
+                                <th class="py-2 px-3 text-blue-500">Отношение к RT</th>
                             </tr>
                         </thead>
 
                         <tbody id="metrics-table-body" class="font-mono divide-y divide-[var(--border-color)]">
                             <tr>
-                                <td colspan="5" class="py-6 text-center text-[var(--text-muted)] font-sans">
+                                <td colspan="6" class="py-6 text-center text-[var(--text-muted)] font-sans">
                                     Выполните запуск теста для сбора метрик...
                                 </td>
                             </tr>
@@ -372,7 +438,7 @@
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div class="ui-card p-4 space-y-2">
                     <div class="flex items-center justify-between">
-                        <h3 class="text-xs font-bold text-[var(--text-main)]">Структура трафика лучей (Primary / Shadow / Secondary)</h3>
+                        <h3 class="text-xs font-bold text-[var(--text-main)]">Структура трафика лучей (Primary / Shadow / Secondary & AO)</h3>
                         <span class="text-[10px] font-mono text-[var(--text-muted)]">Линейная шкала</span>
                     </div>
 
@@ -382,7 +448,7 @@
                 <div class="ui-card p-4 space-y-2">
                     <div class="flex items-center justify-between">
                         <h3 id="chart-conv-title" class="text-xs font-bold text-[var(--text-main)]">Сравнение времени рендера (мс) и скорости (MRays/s)</h3>
-                        <span id="chart-conv-subtitle" class="text-[10px] font-mono text-[var(--text-muted)]">RT vs DRT vs PT</span>
+                        <span id="chart-conv-subtitle" class="text-[10px] font-mono text-[var(--text-muted)]">RT vs DRT vs PT vs RTAO</span>
                     </div>
                     
                     <canvas id="chart-convergence" width="560" height="230" class="w-full h-56 block"></canvas>
