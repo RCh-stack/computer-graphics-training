@@ -1,0 +1,70 @@
+{
+  "chapters": [
+    {
+      "id": "ch_foundations",
+      "title": "01. Основы трассировки лучей",
+      "lessons": [
+        {
+          "id": "lesson_ray_casting",
+          "title": "Генерация первичных лучей",
+          "sceneId": "RAY_CASTING_BASICS",
+          "file": "content/lessons/01_ray_casting.json"
+        },
+        {
+          "id": "lesson_ray_sphere",
+          "title": "Пересечение луча со сферой",
+          "sceneId": "RAY_SPHERE_2D",
+          "file": "content/lessons/02_ray_sphere.json"
+        }
+      ]
+    },
+    {
+      "id": "ch_local_optics",
+      "title": "02. Локальное освещение и оптика",
+      "lessons": [
+        {
+          "id": "lesson_lambert",
+          "title": "Диффузное освещение (Ламберт)",
+          "sceneId": "LAMBERT_DIFFUSE_2D",
+          "file": "content/lessons/03_lambert_diffuse.json"
+        },
+        {
+          "id": "lesson_specular",
+          "title": "Зеркальные блики (Фонг)",
+          "sceneId": "SPECULAR_REFLECTION_2D",
+          "file": "content/lessons/04_specular_phong.json"
+        },
+        {
+          "id": "lesson_whitted",
+          "title": "Тени, отражение и закон Снеллиуса",
+          "sceneId": "SHADOWS_AND_REFRACTION",
+          "file": "content/lessons/05_whitted_optics.json"
+        }
+      ]
+    },
+    {
+      "id": "ch_stochastic_gi",
+      "title": "03. Стохастика и глобальное освещение",
+      "lessons": [
+        {
+          "id": "lesson_rtao",
+          "title": "Ray-Traced Ambient Occlusion",
+          "sceneId": "AMBIENT_OCCLUSION_LOOP",
+          "file": "content/lessons/06_ambient_occlusion.json"
+        },
+        {
+          "id": "lesson_drt",
+          "title": "Распределённая трассировка (Кук)",
+          "sceneId": "DISTRIBUTION_RAY_TRACING",
+          "file": "content/lessons/07_distribution_rt.json"
+        },
+        {
+          "id": "lesson_pathtracing",
+          "title": "Трассировка пути (Path Tracing GI)",
+          "sceneId": "PATH_TRACING_MC",
+          "file": "content/lessons/08_path_tracing.json"
+        }
+      ]
+    }
+  ]
+}

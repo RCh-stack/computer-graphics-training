@@ -1,0 +1,291 @@
+/* =========================================================
+   VirtualLab Theory Studio — Tactile Visual Learning Styles
+   Inspired by technical notebooks & step-driven visual labs
+   ========================================================= */
+
+.ts-blueprint-bg {
+    background-color: #f8fafc;
+    background-image:
+        linear-gradient(to right, rgba(15, 23, 42, 0.045) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 23, 42, 0.045) 1px, transparent 1px),
+        radial-gradient(circle at 1px 1px, rgba(37, 99, 235, 0.12) 1px, transparent 0);
+    background-size: 28px 28px, 28px 28px, 28px 28px;
+}
+
+.dark-theme .ts-blueprint-bg {
+    background-color: #0b0e14;
+    background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+        radial-gradient(circle at 1px 1px, rgba(59, 130, 246, 0.14) 1px, transparent 0);
+    background-size: 28px 28px, 28px 28px, 28px 28px;
+}
+
+.ts-stage-card {
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 1.1rem;
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+}
+
+.ts-hud-chip {
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-color);
+    border-radius: 0.65rem;
+    padding: 0.4rem 0.65rem;
+    transition: border-color 0.25s ease, background-color 0.25s ease, transform 0.2s ease;
+    position: relative;
+    overflow: hidden;
+}
+
+.ts-hud-chip.is-updated {
+    border-left: 3px solid var(--accent);
+    background-color: var(--accent-soft);
+}
+
+.ts-hud-chip.is-positive {
+    border-left: 3px solid #10b981;
+}
+
+.ts-hud-chip.is-warn {
+    border-left: 3px solid #f59e0b;
+}
+
+/* Category & Metadata Pills */
+.ts-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: 0.5rem;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    border: 1px solid transparent;
+}
+
+.ts-pill-concept {
+    background-color: rgba(59, 130, 246, 0.12);
+    color: #2563eb;
+    border-color: rgba(59, 130, 246, 0.26);
+}
+.dark-theme .ts-pill-concept { color: #60a5fa; }
+
+.ts-pill-problem {
+    background-color: rgba(244, 63, 94, 0.12);
+    color: #e11d48;
+    border-color: rgba(244, 63, 94, 0.26);
+}
+.dark-theme .ts-pill-problem { color: #fb7185; }
+
+.ts-pill-algorithm {
+    background-color: rgba(16, 185, 129, 0.12);
+    color: #059669;
+    border-color: rgba(16, 185, 129, 0.26);
+}
+.dark-theme .ts-pill-algorithm { color: #34d399; }
+
+.ts-pill-math {
+    background-color: rgba(139, 92, 246, 0.12);
+    color: #7c3aed;
+    border-color: rgba(139, 92, 246, 0.26);
+}
+.dark-theme .ts-pill-math { color: #a78bfa; }
+
+.ts-pill-recap {
+    background-color: rgba(245, 158, 11, 0.14);
+    color: #d97706;
+    border-color: rgba(245, 158, 11, 0.28);
+}
+.dark-theme .ts-pill-recap { color: #fbbf24; }
+
+/* Callout Boxes */
+.ts-callout {
+    border-radius: 0.85rem;
+    padding: 0.75rem 0.9rem;
+    border: 1px solid var(--border-color);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.ts-callout-idea {
+    background-color: rgba(139, 92, 246, 0.08);
+    border-color: rgba(139, 92, 246, 0.25);
+}
+
+.ts-callout-good {
+    background-color: rgba(16, 185, 129, 0.08);
+    border-color: rgba(16, 185, 129, 0.25);
+}
+
+.ts-callout-warn {
+    background-color: rgba(245, 158, 11, 0.09);
+    border-color: rgba(245, 158, 11, 0.28);
+}
+
+/* Horizontal Stepper Timeline */
+.ts-stepper-track {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.25rem;
+    overflow-x: auto;
+    padding: 0.35rem 0.25rem 0.25rem;
+    scrollbar-width: thin;
+}
+
+.ts-step-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 72px;
+    flex: 1 1 0;
+    position: relative;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    padding: 0 0.2rem;
+    text-align: center;
+}
+
+.ts-step-item:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 13px;
+    left: calc(50% + 14px);
+    width: calc(100% - 28px);
+    height: 2px;
+    background-color: var(--border-strong);
+    z-index: 0;
+    transition: background-color 0.25s ease;
+}
+
+.ts-step-item.is-visited:not(:last-child)::after {
+    background-color: var(--accent);
+    opacity: 0.55;
+}
+
+.ts-step-circle {
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    border: 1.5px solid var(--border-strong);
+    background-color: var(--bg-panel);
+    color: var(--text-muted);
+    position: relative;
+    z-index: 1;
+    transition: all 0.2s ease;
+}
+
+.ts-step-item:hover .ts-step-circle {
+    border-color: var(--accent);
+    color: var(--accent-text);
+    transform: translateY(-1px);
+}
+
+.ts-step-item.is-visited .ts-step-circle {
+    border-color: rgba(16, 185, 129, 0.45);
+    background-color: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+}
+
+.ts-step-item.is-active .ts-step-circle {
+    border-color: var(--accent);
+    background-color: var(--accent);
+    color: #ffffff;
+    box-shadow: 0 0 0 4px var(--accent-soft);
+    transform: scale(1.08);
+}
+
+.ts-step-label {
+    margin-top: 0.35rem;
+    font-size: 10px;
+    line-height: 1.25;
+    font-weight: 600;
+    color: var(--text-muted);
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ts-step-item.is-active .ts-step-label {
+    color: var(--text-main);
+    font-weight: 700;
+}
+
+/* Pseudocode Spotlight Card */
+.ts-code-panel {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 0.95rem;
+    overflow: hidden;
+}
+
+.ts-code-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.18rem 0.75rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.55;
+    border-left: 2px solid transparent;
+    transition: opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+    opacity: 0.42;
+}
+
+.ts-code-line.is-active {
+    opacity: 1;
+    background-color: rgba(59, 130, 246, 0.18);
+    border-left-color: #60a5fa;
+    color: #f8fafc;
+}
+
+.ts-code-ln {
+    width: 1.25rem;
+    text-align: right;
+    color: #64748b;
+    user-select: none;
+    flex-shrink: 0;
+}
+
+.ts-code-line.is-active .ts-code-ln {
+    color: #93c5fd;
+    font-weight: 700;
+}
+
+.ts-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.1rem 0.35rem;
+    border-radius: 0.35rem;
+    font-size: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-muted);
+}
+
+/* Custom subtle scrollbar */
+.ts-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+.ts-scroll::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.3);
+    border-radius: 9999px;
+}
+.ts-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}

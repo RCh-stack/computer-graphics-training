@@ -22,10 +22,28 @@ let isLessonLoaded = false;
 let isSyncingQuill = false;
 
 const WIDGET_PRESETS = {
-    RAY_SPHERE_2D: { t: 130, angle: 0, origin: { x: 30, y: 110 }, sphere: { r: 35, x: 180, y: 110 } },
-    LAMBERT_DIFFUSE_2D: { lightAngle: 45, normalAngle: 0, albedo: 0.8 },
-    SPECULAR_REFLECTION_2D: { incidentAngle: 30, roughness: 0.1 }
+    RAY_CASTING_BASICS: { fovDeg: 56 },
+    RAY_SPHERE_2D: { t: 280, angle: -10 },
+    LAMBERT_DIFFUSE_2D: { lightAngle: 35 },
+    SPECULAR_REFLECTION_2D: { lightAngle: -40, viewAngle: 32, shininess: 24 },
+    SHADOWS_AND_REFRACTION: { ior: 1.5 },
+    AMBIENT_OCCLUSION_LOOP: { rMax: 115 },
+    DISTRIBUTION_RAY_TRACING: { spread: 26 },
+    PATH_TRACING_MC: { maxBounces: 4 },
+    STEP_ANIMATION_SCENE: { sceneId: 'RAY_CASTING_BASICS', initialStep: 0 }
 };
+
+const WIDGET_OPTIONS = [
+    { id: 'RAY_CASTING_BASICS', label: '01. Генерация первичных лучей (Loop)' },
+    { id: 'RAY_SPHERE_2D', label: '02. Пересечение луча со сферой (Loop)' },
+    { id: 'LAMBERT_DIFFUSE_2D', label: '03. Диффузное освещение Ламберта (Loop)' },
+    { id: 'SPECULAR_REFLECTION_2D', label: '04. Зеркальные блики Фонга (Loop)' },
+    { id: 'SHADOWS_AND_REFRACTION', label: '05. Тени, отражение и закон Снеллиуса (Loop)' },
+    { id: 'AMBIENT_OCCLUSION_LOOP', label: '06. Ray-Traced Ambient Occlusion (Loop)' },
+    { id: 'DISTRIBUTION_RAY_TRACING', label: '07. Распределённая трассировка Кука (Loop)' },
+    { id: 'PATH_TRACING_MC', label: '08. Трассировка пути и Монте-Карло (Loop)' },
+    { id: 'STEP_ANIMATION_SCENE', label: 'Универсальная пошаговая сцена (JSON)' }
+];
 
 function getWidgetsSnapshotFromDOM() {
     const cards = document.querySelectorAll('#widgets-list-container .widget-card');
@@ -320,11 +338,9 @@ function renderWidgets() {
                 </div>
 
                 <div>
-                    <label class="block text-[10px] uppercase font-semibold text-[var(--text-muted)] mb-1">Тип виджета</label>
+                    <label class="block text-[10px] uppercase font-semibold text-[var(--text-muted)] mb-1">Интерактивная сцена / Виджет</label>
                     <select class="widget-type-select ui-select w-full px-2.5 py-1.5 font-semibold">
-                        <option value="RAY_SPHERE_2D" ${widgetId === 'RAY_SPHERE_2D' ? 'selected' : ''}>RAY_SPHERE_2D</option>
-                        <option value="LAMBERT_DIFFUSE_2D" ${widgetId === 'LAMBERT_DIFFUSE_2D' ? 'selected' : ''}>LAMBERT_DIFFUSE_2D</option>
-                        <option value="SPECULAR_REFLECTION_2D" ${widgetId === 'SPECULAR_REFLECTION_2D' ? 'selected' : ''}>SPECULAR_REFLECTION_2D</option>
+                        ${WIDGET_OPTIONS.map(opt => `<option value="${opt.id}" ${widgetId === opt.id ? 'selected' : ''}>${opt.label}</option>`).join('')}
                     </select>
                 </div>
 

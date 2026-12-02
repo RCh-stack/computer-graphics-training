@@ -1,0 +1,12 @@
+{
+  "title": "Диффузное освещение (Ламберт)",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "LAMBERT_DIFFUSE_2D",
+      "config": {
+        "lightAngle": 35
+      }
+    }
+  ]
+}

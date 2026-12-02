@@ -1,0 +1,13 @@
+{
+  "title": "Пересечение луча со сферой",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "RAY_SPHERE_2D",
+      "config": {
+        "t": 280,
+        "angle": -10
+      }
+    }
+  ]
+}
