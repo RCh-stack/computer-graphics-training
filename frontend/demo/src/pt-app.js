@@ -1,5 +1,8 @@
 let cppPathTracer = null;
 let cppPreviewPathTracer = null;
+let ptWorkerPool = null;
+let ptWorkerReady = false;
+let ptCameraController = null;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -120,6 +123,7 @@ function updateAdaptivePreviewScale(renderedScale, elapsedMs) {
 
 function stopProgressiveRender() {
     activeJobId++;
+    ptWorkerPool?.cancel();
     if (progressiveRafId !== null) {
         cancelAnimationFrame(progressiveRafId);
         progressiveRafId = null;
@@ -176,6 +180,7 @@ function executeInteractivePreview() {
     const previewStep = Math.min(currentStepIndex, 1);
 
     const t0 = performance.now();
+    ptCameraController?.applyToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     preview.tracer.renderPassWithMeshes(1, fovValue, backgroundColor, previewStep, spheresVector, meshesVector, lightsVector);
@@ -216,6 +221,46 @@ function startProgressiveRender() {
     const effectiveGoalSpp = currentStepIndex === 0 ? Math.min(desiredSpp, 4) : desiredSpp;
     const backgroundColor = hexToVec3f(bgColorInput.value);
 
+    if (ptWorkerReady && ptWorkerPool && window.RenderWorkerPool) {
+        const sceneData = window.RenderWorkerPool.serializeSceneObjects(ptSceneObjects);
+        const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(ptSceneObjects);
+        const camera = ptCameraController ? ptCameraController.getCamera() : null;
+
+        ptWorkerPool.renderTiledFrame({
+            algo: 'pt',
+            width: WIDTH,
+            height: HEIGHT,
+            tileSize: 64,
+            targetSpp: effectiveGoalSpp,
+            sceneData,
+            envMap,
+            textures,
+            camera,
+            fov: fovValue,
+            bgColor: backgroundColor,
+            stepIndex: currentStepIndex,
+            seed: 42,
+            onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
+                if (jobId !== activeJobId) return;
+                window.RenderWorkerPool.blitTileToContext(ctx, fullImgData, rgbaOut, WIDTH, x0, y0, x1, y1);
+            },
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+                if (jobId !== activeJobId) return;
+                window.lastPtMetrics = metrics;
+                const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
+                if (sppProgressBar) sppProgressBar.style.width = `${pct}%`;
+                const cfg = ptWorkerPool.getConfig();
+                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+            }
+        }).catch((err) => {
+            console.warn('PT WorkerPool fallback to main thread:', err);
+            ptWorkerReady = false;
+            if (jobId === activeJobId) startProgressiveRender();
+        });
+        return;
+    }
+
+    ptCameraController?.applyToTracer(cppPathTracer);
     cppPathTracer.reset();
     cppPathTracer.setSeed(42);
 
@@ -291,6 +336,7 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearPtWasmSphereCache();
     ptSceneObjects = cloneSceneObjects(preset.objects);
     selectedObjectId = null;
+    ptCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
@@ -542,6 +588,30 @@ window.Module = {
             cppPathTracer = new Module.PathTracer(WIDTH, HEIGHT);
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
             syncAllTracersWithTextures();
+
+            if (window.DemoCameraController && !ptCameraController) {
+                ptCameraController = window.DemoCameraController.attach({
+                    canvas,
+                    defaultPosition: { x: 0, y: 0, z: 0 },
+                    defaultTarget: { x: 0, y: 0, z: -13 },
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                });
+            }
+
+            if (window.RenderWorkerPool && typeof Worker !== 'undefined') {
+                ptWorkerPool = window.RenderWorkerPool.createPool({
+                    workerCount: window.RenderWorkerPool.getMaxWorkerCount(),
+                    engineMode: window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar'
+                });
+                ptWorkerPool.ensureReady().then((info) => {
+                    ptWorkerReady = true;
+                    statusDiv.innerText = `✓ Wasm ${info.simdEnabled ? 'SIMD' : 'Scalar'} · ${info.workerCount}T`;
+                }).catch((err) => {
+                    console.warn('PT WorkerPool init skipped:', err);
+                    ptWorkerReady = false;
+                });
+            }
+
             renderOutliner();
             updateStepUI();
             triggerRender();

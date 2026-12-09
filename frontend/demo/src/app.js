@@ -1,5 +1,9 @@
 let cppRayTracer = null;
 let cppPreviewTracer = null;
+let rtWorkerPool = null;
+let rtWorkerReady = false;
+let rtCameraController = null;
+let rtRenderJobId = 0;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -301,17 +305,60 @@ function triggerRender(options = {}) {
 function executeRender(usePreview = false) {
     if (!cppRayTracer) return;
 
-    const preview = usePreview ? ensurePreviewResources(currentPreviewScale) : null;
-    const tracer = preview ? preview.tracer : cppRayTracer;
-    const targetWidth = preview ? preview.width : WIDTH;
-    const targetHeight = preview ? preview.height : HEIGHT;
-    const usedScale = preview ? preview.scale : 1.0;
+    const jobId = ++rtRenderJobId;
+    rtWorkerPool?.cancel();
 
     const fovValue = parseFloat(fovInput.value);
     fovLabel.innerText = fovValue.toFixed(2);
     if (bgColorLabel) bgColorLabel.innerText = bgColorInput.value;
 
     const background_color = hexToVec3f(bgColorInput.value);
+
+    if (!usePreview && rtWorkerReady && rtWorkerPool && window.RenderWorkerPool) {
+        const sceneData = window.RenderWorkerPool.serializeSceneObjects(sceneObjects, {
+            adaptAlbedoFn: (albedo) => getStepAdaptedAlbedo(albedo, currentStepIndex)
+        });
+        const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(sceneObjects);
+        const camera = rtCameraController ? rtCameraController.getCamera() : null;
+
+        rtWorkerPool.renderTiledFrame({
+            algo: 'rt',
+            width: WIDTH,
+            height: HEIGHT,
+            tileSize: 64,
+            sceneData,
+            envMap,
+            textures,
+            camera,
+            fov: fovValue,
+            bgColor: background_color,
+            stepIndex: currentStepIndex,
+            onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
+                if (jobId !== rtRenderJobId) return;
+                window.RenderWorkerPool.blitTileToContext(ctx, fullImgData, rgbaOut, WIDTH, x0, y0, x1, y1);
+            },
+            onPassComplete: ({ metrics, wallTimeMs }) => {
+                if (jobId !== rtRenderJobId) return;
+                window.lastRtMetrics = metrics;
+                const cfg = rtWorkerPool.getConfig();
+                const triInfo = metrics.triangleTests > 0 ? ` | Δ-тестов: ${Math.round(metrics.triangleTests).toLocaleString()}` : '';
+                timerDiv.innerText = `Время (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}): ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}${triInfo}`;
+            }
+        }).catch((err) => {
+            console.warn('RT WorkerPool fallback to main thread:', err);
+            rtWorkerReady = false;
+            executeRender(false);
+        });
+        return;
+    }
+
+    const preview = usePreview ? ensurePreviewResources(currentPreviewScale) : null;
+    const tracer = preview ? preview.tracer : cppRayTracer;
+    const targetWidth = preview ? preview.width : WIDTH;
+    const targetHeight = preview ? preview.height : HEIGHT;
+    const usedScale = preview ? preview.scale : 1.0;
+
+    rtCameraController?.applyToTracer(tracer);
 
     pruneWasmMeshCache();
     pruneWasmSphereCache();
@@ -383,6 +430,7 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearWasmSphereCache();
     sceneObjects = cloneRtSceneObjects(preset.objects);
     selectedObjectId = null;
+    rtCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
@@ -616,11 +664,35 @@ window.Module = {
     onRuntimeInitialized: function() {
         statusDiv.innerText = "✓ Wasm Готов";
         statusDiv.className = "px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20";
-        
+
         try {
             cppRayTracer = new Module.RayTracer(WIDTH, HEIGHT);
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
             syncAllTracersWithTextures();
+
+            if (window.DemoCameraController && !rtCameraController) {
+                rtCameraController = window.DemoCameraController.attach({
+                    canvas,
+                    defaultPosition: { x: 0, y: 0, z: 0 },
+                    defaultTarget: { x: 0, y: 0, z: -13 },
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                });
+            }
+
+            if (window.RenderWorkerPool && typeof Worker !== 'undefined') {
+                rtWorkerPool = window.RenderWorkerPool.createPool({
+                    workerCount: window.RenderWorkerPool.getMaxWorkerCount(),
+                    engineMode: window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar'
+                });
+                rtWorkerPool.ensureReady().then((info) => {
+                    rtWorkerReady = true;
+                    statusDiv.innerText = `✓ Wasm ${info.simdEnabled ? 'SIMD' : 'Scalar'} · ${info.workerCount}T`;
+                }).catch((err) => {
+                    console.warn('WorkerPool init skipped (using main thread):', err);
+                    rtWorkerReady = false;
+                });
+            }
+
             renderOutliner();
             updateStepUI();
             triggerRender();

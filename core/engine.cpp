@@ -14,24 +14,83 @@
 #include "src/mesh.h"
 #include "src/render_metrics.h"
 #include "src/texture.h"
+#include "src/camera.h"
 
 using namespace RayTracing;
 using namespace PathTracing;
 using namespace DistributionRayTracing;
 using namespace AmbientOcclusion;
 
+bool isSimdEnabled() {
+#if defined(__wasm_simd128__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+namespace {
+    inline unsigned char linearToSrgbByte(float linearVal) {
+        float clamped = std::max(0.0f, linearVal);
+        if (clamped > 1.0f) {
+            clamped = 1.0f - std::exp(-clamped);
+        }
+        float srgb = std::pow(std::min(1.0f, clamped), 1.0f / 2.2f);
+        return static_cast<unsigned char>(255.0f * srgb + 0.5f);
+    }
+
+    inline void accumulateMetrics(RenderMetrics &dst, const RenderMetrics &src, double elapsedMs, uint32_t totalSpp) {
+        dst.spp = totalSpp;
+        dst.renderTimeMs += elapsedMs;
+        dst.primaryRays += src.primaryRays;
+        dst.shadowRays += src.shadowRays;
+        dst.secondaryRays += src.secondaryRays;
+        dst.intersectionTests += src.intersectionTests;
+        dst.aabbTests += src.aabbTests;
+        dst.triangleTests += src.triangleTests;
+        dst.envLookups += src.envLookups;
+        dst.totalRays = dst.primaryRays + dst.shadowRays + dst.secondaryRays;
+    }
+}
+
 class RayTracer {
 private:
     int width;
     int height;
     std::vector<unsigned char> rgbaBuffer;
+    std::vector<unsigned char> tileRgbaBuffer;
     RenderMetrics lastMetrics;
+    RenderMetrics lastTileMetrics;
     EnvironmentMap envMap;
     std::vector<TextureBuffer> sceneTextures;
+    CameraBasis camera;
+
+    void ensureFullBuffer() {
+        const size_t needed = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+        if (rgbaBuffer.size() != needed) {
+            rgbaBuffer.resize(needed, 0);
+        }
+    }
 
 public:
-    RayTracer(int w, int h) : width(w), height(h) {
-        rgbaBuffer.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+    RayTracer(int w, int h) : width(w), height(h) {}
+
+    void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
+        camera.setLookAt(pos, target, up);
+    }
+
+    void resetCamera() {
+        camera.reset();
+    }
+
+    float pickFocusDistance(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes) const
+    {
+        return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -77,6 +136,7 @@ public:
         const std::vector<Mesh>& meshes,
         const std::vector<Light>& lights)
     {
+        ensureFullBuffer();
         auto tStart = std::chrono::high_resolution_clock::now();
 
         RenderMetrics metrics;
@@ -87,7 +147,6 @@ public:
         const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
         const float invWidth = 1.0f / static_cast<float>(width);
         const float invHeight = 1.0f / static_cast<float>(height);
-        const Vec3f cameraOrig(0.f, 0.f, 0.f);
 
         for (int j = 0; j < height; j++) {
             const float y = -(2.f * (j + 0.5f) * invHeight - 1.f) * tanHalfFov;
@@ -95,9 +154,10 @@ public:
             for (int i = 0; i < width; i++) {
                 const float x = (2.f * (i + 0.5f) * invWidth - 1.f) * tanHalfFov * aspectRatio;
 
-                Vec3f dir = Vec3f(x, y, -1.f).normalize();
+                Vec3f rayOrig, dir;
+                camera.generatePrimaryRay(x, y, rayOrig, dir);
                 Vec3f pixelColor = cast_ray_step_dispatcher(
-                    cameraOrig, dir, backg, spheres, meshes, lights, 0, current_step, metrics, envMap, sceneTextures
+                    rayOrig, dir, backg, spheres, meshes, lights, 0, current_step, metrics, envMap, sceneTextures
                 );
                 size_t rgbaIndex = static_cast<size_t>(i + j * width) * 4;
 
@@ -114,12 +174,81 @@ public:
         lastMetrics = metrics;
     }
 
+    void renderTileWithMeshes(
+        int x0, int y0, int x1, int y1,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        x0 = std::max(0, std::min(width, x0));
+        y0 = std::max(0, std::min(height, y0));
+        x1 = std::max(x0, std::min(width, x1));
+        y1 = std::max(y0, std::min(height, y1));
+
+        const int tileW = x1 - x0;
+        const int tileH = y1 - y0;
+        if (tileW <= 0 || tileH <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        tileRgbaBuffer.resize(static_cast<size_t>(tileW) * static_cast<size_t>(tileH) * 4);
+        auto tStart = std::chrono::high_resolution_clock::now();
+
+        RenderMetrics metrics;
+        metrics.spp = 1;
+        metrics.primaryRays = static_cast<uint32_t>(tileW * tileH);
+
+        const float tanHalfFov = std::tan(fov * 0.5f);
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        const float invWidth = 1.0f / static_cast<float>(width);
+        const float invHeight = 1.0f / static_cast<float>(height);
+
+        for (int j = y0; j < y1; j++) {
+            const float y = -(2.f * (j + 0.5f) * invHeight - 1.f) * tanHalfFov;
+            const int localY = j - y0;
+
+            for (int i = x0; i < x1; i++) {
+                const float x = (2.f * (i + 0.5f) * invWidth - 1.f) * tanHalfFov * aspectRatio;
+
+                Vec3f rayOrig, dir;
+                camera.generatePrimaryRay(x, y, rayOrig, dir);
+                Vec3f pixelColor = cast_ray_step_dispatcher(
+                    rayOrig, dir, backg, spheres, meshes, lights, 0, current_step, metrics, envMap, sceneTextures
+                );
+
+                const size_t rgbaIndex = static_cast<size_t>((i - x0) + localY * tileW) * 4;
+                tileRgbaBuffer[rgbaIndex]     = static_cast<unsigned char>(255.f * std::max(0.f, std::min(1.f, pixelColor[0])));
+                tileRgbaBuffer[rgbaIndex + 1] = static_cast<unsigned char>(255.f * std::max(0.f, std::min(1.f, pixelColor[1])));
+                tileRgbaBuffer[rgbaIndex + 2] = static_cast<unsigned char>(255.f * std::max(0.f, std::min(1.f, pixelColor[2])));
+                tileRgbaBuffer[rgbaIndex + 3] = 255;
+            }
+        }
+
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        metrics.renderTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+        metrics.totalRays = metrics.primaryRays + metrics.shadowRays + metrics.secondaryRays;
+        lastTileMetrics = metrics;
+    }
+
     uintptr_t getBufferPointer() {
+        ensureFullBuffer();
         return reinterpret_cast<uintptr_t>(rgbaBuffer.data());
+    }
+
+    uintptr_t getTileBufferPointer() {
+        return reinterpret_cast<uintptr_t>(tileRgbaBuffer.data());
     }
 
     RenderMetrics getLastMetrics() const {
         return lastMetrics;
+    }
+
+    RenderMetrics getLastTileMetrics() const {
+        return lastTileMetrics;
     }
 };
 
@@ -131,26 +260,43 @@ private:
     uint32_t accumulatedSamples;
     std::vector<Vec3f> accumBuffer;
     std::vector<unsigned char> rgbaBuffer;
+    std::vector<float> tileLinearBuffer;
     RenderMetrics accumulatedMetrics;
+    RenderMetrics lastTileMetrics;
     EnvironmentMap envMap;
     std::vector<TextureBuffer> sceneTextures;
+    CameraBasis camera;
 
-    static inline unsigned char linearToSrgbByte(float linearVal) {
-        float clamped = std::max(0.0f, linearVal);
-        if (clamped > 1.0f) {
-            clamped = 1.0f - std::exp(-clamped);
+    void ensureFullBuffers() {
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (accumBuffer.size() != pixelCount) {
+            accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
         }
-        float srgb = std::pow(std::min(1.0f, clamped), 1.0f / 2.2f);
-        return static_cast<unsigned char>(255.0f * srgb + 0.5f);
+        if (rgbaBuffer.size() != pixelCount * 4) {
+            rgbaBuffer.resize(pixelCount * 4, 0);
+        }
     }
 
 public:
     PathTracer(int w, int h)
-        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u)
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u) {}
+
+    void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
+        camera.setLookAt(pos, target, up);
+    }
+
+    void resetCamera() {
+        camera.reset();
+    }
+
+    float pickFocusDistance(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes) const
     {
-        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-        accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
-        rgbaBuffer.resize(pixelCount * 4, 0);
+        return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -183,7 +329,9 @@ public:
     }
 
     void reset() {
-        std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        if (!accumBuffer.empty()) {
+            std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        }
         accumulatedSamples = 0u;
         accumulatedMetrics = RenderMetrics{};
     }
@@ -218,6 +366,7 @@ public:
         const std::vector<Light>& lights)
     {
         if (samplesPerPass <= 0) return;
+        ensureFullBuffers();
 
         auto tStart = std::chrono::high_resolution_clock::now();
 
@@ -230,7 +379,6 @@ public:
         const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
         const float invWidth = 1.0f / static_cast<float>(width);
         const float invHeight = 1.0f / static_cast<float>(height);
-        const Vec3f cameraOrig(0.f, 0.f, 0.f);
 
         const uint32_t startSample = accumulatedSamples;
         const uint32_t nextTotalSamples = accumulatedSamples + passSpp;
@@ -251,9 +399,10 @@ public:
                     const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
                     const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
 
-                    Vec3f dir = Vec3f(x, y, -1.f).normalize();
+                    Vec3f rayOrig, dir;
+                    camera.generatePrimaryRay(x, y, rayOrig, dir);
                     Vec3f sampleColor = trace_path_step_dispatcher(
-                        cameraOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures
+                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures
                     );
 
                     sumColor = sumColor + sampleColor;
@@ -274,27 +423,104 @@ public:
         const double elapsedMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
         accumulatedSamples = nextTotalSamples;
-        accumulatedMetrics.spp = accumulatedSamples;
-        accumulatedMetrics.renderTimeMs += elapsedMs;
-        accumulatedMetrics.primaryRays += passMetrics.primaryRays;
-        accumulatedMetrics.shadowRays += passMetrics.shadowRays;
-        accumulatedMetrics.secondaryRays += passMetrics.secondaryRays;
-        accumulatedMetrics.intersectionTests += passMetrics.intersectionTests;
-        accumulatedMetrics.aabbTests += passMetrics.aabbTests;
-        accumulatedMetrics.triangleTests += passMetrics.triangleTests;
-        accumulatedMetrics.envLookups += passMetrics.envLookups;
-        accumulatedMetrics.totalRays =
-            accumulatedMetrics.primaryRays +
-            accumulatedMetrics.shadowRays +
-            accumulatedMetrics.secondaryRays;
+        accumulateMetrics(accumulatedMetrics, passMetrics, elapsedMs, accumulatedSamples);
+    }
+
+    void renderTilePassWithMeshes(
+        int x0, int y0, int x1, int y1,
+        int startSample,
+        int samplesPerPass,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        if (samplesPerPass <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        x0 = std::max(0, std::min(width, x0));
+        y0 = std::max(0, std::min(height, y0));
+        x1 = std::max(x0, std::min(width, x1));
+        y1 = std::max(y0, std::min(height, y1));
+
+        const int tileW = x1 - x0;
+        const int tileH = y1 - y0;
+        if (tileW <= 0 || tileH <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        tileLinearBuffer.resize(static_cast<size_t>(tileW) * static_cast<size_t>(tileH) * 3);
+        auto tStart = std::chrono::high_resolution_clock::now();
+
+        RenderMetrics passMetrics;
+        const uint32_t passSpp = static_cast<uint32_t>(samplesPerPass);
+        const uint32_t baseSample = static_cast<uint32_t>(std::max(0, startSample));
+        passMetrics.spp = passSpp;
+        passMetrics.primaryRays = static_cast<uint32_t>(tileW * tileH) * passSpp;
+
+        const float tanHalfFov = std::tan(fov * 0.5f);
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        const float invWidth = 1.0f / static_cast<float>(width);
+        const float invHeight = 1.0f / static_cast<float>(height);
+
+        for (int j = y0; j < y1; j++) {
+            const int localY = j - y0;
+            for (int i = x0; i < x1; i++) {
+                const uint32_t pixelIdx = static_cast<uint32_t>(i + j * width);
+                Vec3f sumColor(0.f, 0.f, 0.f);
+
+                for (uint32_t s = 0; s < passSpp; s++) {
+                    const uint32_t globalSampleIdx = baseSample + s;
+                    RngState rng(hash_seed(pixelIdx, globalSampleIdx, baseSeed));
+
+                    const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+                    const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+
+                    const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
+                    const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
+
+                    Vec3f rayOrig, dir;
+                    camera.generatePrimaryRay(x, y, rayOrig, dir);
+                    Vec3f sampleColor = trace_path_step_dispatcher(
+                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures
+                    );
+
+                    sumColor = sumColor + sampleColor;
+                }
+
+                const size_t outIdx = static_cast<size_t>((i - x0) + localY * tileW) * 3;
+                tileLinearBuffer[outIdx]     = sumColor.x;
+                tileLinearBuffer[outIdx + 1] = sumColor.y;
+                tileLinearBuffer[outIdx + 2] = sumColor.z;
+            }
+        }
+
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        passMetrics.renderTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+        passMetrics.totalRays = passMetrics.primaryRays + passMetrics.shadowRays + passMetrics.secondaryRays;
+        lastTileMetrics = passMetrics;
     }
 
     uintptr_t getBufferPointer() {
+        ensureFullBuffers();
         return reinterpret_cast<uintptr_t>(rgbaBuffer.data());
+    }
+
+    uintptr_t getTileLinearPointer() {
+        return reinterpret_cast<uintptr_t>(tileLinearBuffer.data());
     }
 
     RenderMetrics getLastMetrics() const {
         return accumulatedMetrics;
+    }
+
+    RenderMetrics getLastTileMetrics() const {
+        return lastTileMetrics;
     }
 };
 
@@ -308,27 +534,44 @@ private:
     float focalDistance;
     std::vector<Vec3f> accumBuffer;
     std::vector<unsigned char> rgbaBuffer;
+    std::vector<float> tileLinearBuffer;
     RenderMetrics accumulatedMetrics;
+    RenderMetrics lastTileMetrics;
     EnvironmentMap envMap;
     std::vector<TextureBuffer> sceneTextures;
+    CameraBasis camera;
 
-    static inline unsigned char linearToSrgbByte(float linearVal) {
-        float clamped = std::max(0.0f, linearVal);
-        if (clamped > 1.0f) {
-            clamped = 1.0f - std::exp(-clamped);
+    void ensureFullBuffers() {
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (accumBuffer.size() != pixelCount) {
+            accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
         }
-        float srgb = std::pow(std::min(1.0f, clamped), 1.0f / 2.2f);
-        return static_cast<unsigned char>(255.0f * srgb + 0.5f);
+        if (rgbaBuffer.size() != pixelCount * 4) {
+            rgbaBuffer.resize(pixelCount * 4, 0);
+        }
     }
 
 public:
     DistributionRayTracer(int w, int h)
         : width(w), height(h), baseSeed(42u), accumulatedSamples(0u),
-          lensAperture(0.18f), focalDistance(10.0f)
+          lensAperture(0.18f), focalDistance(10.0f) {}
+
+    void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
+        camera.setLookAt(pos, target, up);
+    }
+
+    void resetCamera() {
+        camera.reset();
+    }
+
+    float pickFocusDistance(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes) const
     {
-        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-        accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
-        rgbaBuffer.resize(pixelCount * 4, 0);
+        return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -366,7 +609,9 @@ public:
     }
 
     void reset() {
-        std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        if (!accumBuffer.empty()) {
+            std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        }
         accumulatedSamples = 0u;
         accumulatedMetrics = RenderMetrics{};
     }
@@ -401,6 +646,7 @@ public:
         const std::vector<Light>& lights)
     {
         if (samplesPerPass <= 0) return;
+        ensureFullBuffers();
 
         auto tStart = std::chrono::high_resolution_clock::now();
 
@@ -435,17 +681,13 @@ public:
                     const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
                     const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
 
-                    Vec3f rayOrig(0.f, 0.f, 0.f);
-                    Vec3f rayDir = Vec3f(x, y, -1.f).normalize();
-
+                    Vec3f rayOrig, rayDir;
                     if (enableDof && globalSampleIdx > 0) {
                         float diskX = 0.f, diskY = 0.f;
                         sample_concentric_disk(rng, diskX, diskY);
-                        rayOrig = Vec3f(diskX * lensAperture, diskY * lensAperture, 0.f);
-
-                        const float tFocus = focalDistance / std::max(1e-4f, -rayDir.z);
-                        const Vec3f focalPoint = rayDir * tFocus;
-                        rayDir = (focalPoint - rayOrig).normalize();
+                        camera.generateThinLensRay(x, y, diskX, diskY, lensAperture, focalDistance, rayOrig, rayDir);
+                    } else {
+                        camera.generatePrimaryRay(x, y, rayOrig, rayDir);
                     }
 
                     Vec3f sampleColor = trace_distribution_ray(
@@ -471,27 +713,114 @@ public:
         const double elapsedMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
         accumulatedSamples = nextTotalSamples;
-        accumulatedMetrics.spp = accumulatedSamples;
-        accumulatedMetrics.renderTimeMs += elapsedMs;
-        accumulatedMetrics.primaryRays += passMetrics.primaryRays;
-        accumulatedMetrics.shadowRays += passMetrics.shadowRays;
-        accumulatedMetrics.secondaryRays += passMetrics.secondaryRays;
-        accumulatedMetrics.intersectionTests += passMetrics.intersectionTests;
-        accumulatedMetrics.aabbTests += passMetrics.aabbTests;
-        accumulatedMetrics.triangleTests += passMetrics.triangleTests;
-        accumulatedMetrics.envLookups += passMetrics.envLookups;
-        accumulatedMetrics.totalRays =
-            accumulatedMetrics.primaryRays +
-            accumulatedMetrics.shadowRays +
-            accumulatedMetrics.secondaryRays;
+        accumulateMetrics(accumulatedMetrics, passMetrics, elapsedMs, accumulatedSamples);
+    }
+
+    void renderTilePassWithMeshes(
+        int x0, int y0, int x1, int y1,
+        int startSample,
+        int samplesPerPass,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        if (samplesPerPass <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        x0 = std::max(0, std::min(width, x0));
+        y0 = std::max(0, std::min(height, y0));
+        x1 = std::max(x0, std::min(width, x1));
+        y1 = std::max(y0, std::min(height, y1));
+
+        const int tileW = x1 - x0;
+        const int tileH = y1 - y0;
+        if (tileW <= 0 || tileH <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        tileLinearBuffer.resize(static_cast<size_t>(tileW) * static_cast<size_t>(tileH) * 3);
+        auto tStart = std::chrono::high_resolution_clock::now();
+
+        RenderMetrics passMetrics;
+        const uint32_t passSpp = static_cast<uint32_t>(samplesPerPass);
+        const uint32_t baseSample = static_cast<uint32_t>(std::max(0, startSample));
+        passMetrics.spp = passSpp;
+        passMetrics.primaryRays = static_cast<uint32_t>(tileW * tileH) * passSpp;
+
+        const float tanHalfFov = std::tan(fov * 0.5f);
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        const float invWidth = 1.0f / static_cast<float>(width);
+        const float invHeight = 1.0f / static_cast<float>(height);
+        const bool enableDof = (static_cast<DistributionTraceStep>(current_step) >= DistributionTraceStep::DEPTH_OF_FIELD)
+                               && (lensAperture > 1e-5f);
+
+        for (int j = y0; j < y1; j++) {
+            const int localY = j - y0;
+            for (int i = x0; i < x1; i++) {
+                const uint32_t pixelIdx = static_cast<uint32_t>(i + j * width);
+                Vec3f sumColor(0.f, 0.f, 0.f);
+
+                for (uint32_t s = 0; s < passSpp; s++) {
+                    const uint32_t globalSampleIdx = baseSample + s;
+                    DistRng rng(hash_pixel_seed(pixelIdx, globalSampleIdx, baseSeed));
+
+                    const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+                    const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+
+                    const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
+                    const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
+
+                    Vec3f rayOrig, rayDir;
+                    if (enableDof && globalSampleIdx > 0) {
+                        float diskX = 0.f, diskY = 0.f;
+                        sample_concentric_disk(rng, diskX, diskY);
+                        camera.generateThinLensRay(x, y, diskX, diskY, lensAperture, focalDistance, rayOrig, rayDir);
+                    } else {
+                        camera.generatePrimaryRay(x, y, rayOrig, rayDir);
+                    }
+
+                    Vec3f sampleColor = trace_distribution_ray(
+                        rayOrig, rayDir, backg, spheres, meshes, lights,
+                        0, current_step, rng, passMetrics, envMap, sceneTextures
+                    );
+
+                    sumColor = sumColor + sampleColor;
+                }
+
+                const size_t outIdx = static_cast<size_t>((i - x0) + localY * tileW) * 3;
+                tileLinearBuffer[outIdx]     = sumColor.x;
+                tileLinearBuffer[outIdx + 1] = sumColor.y;
+                tileLinearBuffer[outIdx + 2] = sumColor.z;
+            }
+        }
+
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        passMetrics.renderTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+        passMetrics.totalRays = passMetrics.primaryRays + passMetrics.shadowRays + passMetrics.secondaryRays;
+        lastTileMetrics = passMetrics;
     }
 
     uintptr_t getBufferPointer() {
+        ensureFullBuffers();
         return reinterpret_cast<uintptr_t>(rgbaBuffer.data());
+    }
+
+    uintptr_t getTileLinearPointer() {
+        return reinterpret_cast<uintptr_t>(tileLinearBuffer.data());
     }
 
     RenderMetrics getLastMetrics() const {
         return accumulatedMetrics;
+    }
+
+    RenderMetrics getLastTileMetrics() const {
+        return lastTileMetrics;
     }
 };
 
@@ -504,26 +833,43 @@ private:
     AOConfig aoConfig;
     std::vector<Vec3f> accumBuffer;
     std::vector<unsigned char> rgbaBuffer;
+    std::vector<float> tileLinearBuffer;
     RenderMetrics accumulatedMetrics;
+    RenderMetrics lastTileMetrics;
     EnvironmentMap envMap;
     std::vector<TextureBuffer> sceneTextures;
+    CameraBasis camera;
 
-    static inline unsigned char linearToSrgbByte(float linearVal) {
-        float clamped = std::max(0.0f, linearVal);
-        if (clamped > 1.0f) {
-            clamped = 1.0f - std::exp(-clamped);
+    void ensureFullBuffers() {
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (accumBuffer.size() != pixelCount) {
+            accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
         }
-        float srgb = std::pow(std::min(1.0f, clamped), 1.0f / 2.2f);
-        return static_cast<unsigned char>(255.0f * srgb + 0.5f);
+        if (rgbaBuffer.size() != pixelCount * 4) {
+            rgbaBuffer.resize(pixelCount * 4, 0);
+        }
     }
 
 public:
     AmbientOcclusionTracer(int w, int h)
-        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u)
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u) {}
+
+    void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
+        camera.setLookAt(pos, target, up);
+    }
+
+    void resetCamera() {
+        camera.reset();
+    }
+
+    float pickFocusDistance(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes) const
     {
-        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
-        accumBuffer.assign(pixelCount, Vec3f(0.f, 0.f, 0.f));
-        rgbaBuffer.resize(pixelCount * 4, 0);
+        return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -580,7 +926,9 @@ public:
     }
 
     void reset() {
-        std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        if (!accumBuffer.empty()) {
+            std::fill(accumBuffer.begin(), accumBuffer.end(), Vec3f(0.f, 0.f, 0.f));
+        }
         accumulatedSamples = 0u;
         accumulatedMetrics = RenderMetrics{};
     }
@@ -615,6 +963,7 @@ public:
         const std::vector<Light>& lights)
     {
         if (samplesPerPass <= 0) return;
+        ensureFullBuffers();
 
         auto tStart = std::chrono::high_resolution_clock::now();
 
@@ -627,7 +976,6 @@ public:
         const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
         const float invWidth = 1.0f / static_cast<float>(width);
         const float invHeight = 1.0f / static_cast<float>(height);
-        const Vec3f cameraOrig(0.f, 0.f, 0.f);
         const size_t maxDepth = static_cast<size_t>(std::max(1, std::min(5, current_step)));
 
         const uint32_t startSample = accumulatedSamples;
@@ -649,9 +997,10 @@ public:
                     const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
                     const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
 
-                    Vec3f rayDir = Vec3f(x, y, -1.f).normalize();
+                    Vec3f rayOrig, rayDir;
+                    camera.generatePrimaryRay(x, y, rayOrig, rayDir);
                     Vec3f sampleColor = trace_ao_ray(
-                        cameraOrig, rayDir, backg, spheres, meshes, lights,
+                        rayOrig, rayDir, backg, spheres, meshes, lights,
                         0, maxDepth, aoConfig, rng, passMetrics, envMap, sceneTextures
                     );
 
@@ -673,31 +1022,112 @@ public:
         const double elapsedMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
         accumulatedSamples = nextTotalSamples;
-        accumulatedMetrics.spp = accumulatedSamples;
-        accumulatedMetrics.renderTimeMs += elapsedMs;
-        accumulatedMetrics.primaryRays += passMetrics.primaryRays;
-        accumulatedMetrics.shadowRays += passMetrics.shadowRays;
-        accumulatedMetrics.secondaryRays += passMetrics.secondaryRays;
-        accumulatedMetrics.intersectionTests += passMetrics.intersectionTests;
-        accumulatedMetrics.aabbTests += passMetrics.aabbTests;
-        accumulatedMetrics.triangleTests += passMetrics.triangleTests;
-        accumulatedMetrics.envLookups += passMetrics.envLookups;
-        accumulatedMetrics.totalRays =
-            accumulatedMetrics.primaryRays +
-            accumulatedMetrics.shadowRays +
-            accumulatedMetrics.secondaryRays;
+        accumulateMetrics(accumulatedMetrics, passMetrics, elapsedMs, accumulatedSamples);
+    }
+
+    void renderTilePassWithMeshes(
+        int x0, int y0, int x1, int y1,
+        int startSample,
+        int samplesPerPass,
+        float fov,
+        Vec3f backg,
+        int current_step,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        if (samplesPerPass <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        x0 = std::max(0, std::min(width, x0));
+        y0 = std::max(0, std::min(height, y0));
+        x1 = std::max(x0, std::min(width, x1));
+        y1 = std::max(y0, std::min(height, y1));
+
+        const int tileW = x1 - x0;
+        const int tileH = y1 - y0;
+        if (tileW <= 0 || tileH <= 0) {
+            lastTileMetrics = RenderMetrics{};
+            return;
+        }
+
+        tileLinearBuffer.resize(static_cast<size_t>(tileW) * static_cast<size_t>(tileH) * 3);
+        auto tStart = std::chrono::high_resolution_clock::now();
+
+        RenderMetrics passMetrics;
+        const uint32_t passSpp = static_cast<uint32_t>(samplesPerPass);
+        const uint32_t baseSample = static_cast<uint32_t>(std::max(0, startSample));
+        passMetrics.spp = passSpp;
+        passMetrics.primaryRays = static_cast<uint32_t>(tileW * tileH) * passSpp;
+
+        const float tanHalfFov = std::tan(fov * 0.5f);
+        const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+        const float invWidth = 1.0f / static_cast<float>(width);
+        const float invHeight = 1.0f / static_cast<float>(height);
+        const size_t maxDepth = static_cast<size_t>(std::max(1, std::min(5, current_step)));
+
+        for (int j = y0; j < y1; j++) {
+            const int localY = j - y0;
+            for (int i = x0; i < x1; i++) {
+                const uint32_t pixelIdx = static_cast<uint32_t>(i + j * width);
+                Vec3f sumColor(0.f, 0.f, 0.f);
+
+                for (uint32_t s = 0; s < passSpp; s++) {
+                    const uint32_t globalSampleIdx = baseSample + s;
+                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed));
+
+                    const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+                    const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
+
+                    const float x = (2.f * (i + jx) * invWidth - 1.f) * tanHalfFov * aspectRatio;
+                    const float y = -(2.f * (j + jy) * invHeight - 1.f) * tanHalfFov;
+
+                    Vec3f rayOrig, rayDir;
+                    camera.generatePrimaryRay(x, y, rayOrig, rayDir);
+                    Vec3f sampleColor = trace_ao_ray(
+                        rayOrig, rayDir, backg, spheres, meshes, lights,
+                        0, maxDepth, aoConfig, rng, passMetrics, envMap, sceneTextures
+                    );
+
+                    sumColor = sumColor + sampleColor;
+                }
+
+                const size_t outIdx = static_cast<size_t>((i - x0) + localY * tileW) * 3;
+                tileLinearBuffer[outIdx]     = sumColor.x;
+                tileLinearBuffer[outIdx + 1] = sumColor.y;
+                tileLinearBuffer[outIdx + 2] = sumColor.z;
+            }
+        }
+
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        passMetrics.renderTimeMs = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+        passMetrics.totalRays = passMetrics.primaryRays + passMetrics.shadowRays + passMetrics.secondaryRays;
+        lastTileMetrics = passMetrics;
     }
 
     uintptr_t getBufferPointer() {
+        ensureFullBuffers();
         return reinterpret_cast<uintptr_t>(rgbaBuffer.data());
+    }
+
+    uintptr_t getTileLinearPointer() {
+        return reinterpret_cast<uintptr_t>(tileLinearBuffer.data());
     }
 
     RenderMetrics getLastMetrics() const {
         return accumulatedMetrics;
     }
+
+    RenderMetrics getLastTileMetrics() const {
+        return lastTileMetrics;
+    }
 };
 
 EMSCRIPTEN_BINDINGS(raytracing_engine) {
+    emscripten::function("isSimdEnabled", &isSimdEnabled);
+
     emscripten::register_vector<float>("VectorFloat");
     emscripten::register_vector<int>("VectorInt");
     emscripten::register_vector<Sphere>("VectorSphere");
@@ -767,17 +1197,26 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
 
     emscripten::class_<RayTracer>("RayTracer")
         .constructor<int, int>()
+        .function("setCamera", &RayTracer::setCamera)
+        .function("resetCamera", &RayTracer::resetCamera)
+        .function("pickFocusDistance", &RayTracer::pickFocusDistance)
         .function("setEnvironmentMap", &RayTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &RayTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &RayTracer::clearEnvironmentMap)
         .function("uploadTexture", &RayTracer::uploadTexture)
         .function("renderScene", &RayTracer::renderScene)
         .function("renderSceneWithMeshes", &RayTracer::renderSceneWithMeshes)
+        .function("renderTileWithMeshes", &RayTracer::renderTileWithMeshes)
         .function("getBufferPointer", &RayTracer::getBufferPointer)
-        .function("getLastMetrics", &RayTracer::getLastMetrics);
+        .function("getTileBufferPointer", &RayTracer::getTileBufferPointer)
+        .function("getLastMetrics", &RayTracer::getLastMetrics)
+        .function("getLastTileMetrics", &RayTracer::getLastTileMetrics);
 
     emscripten::class_<PathTracer>("PathTracer")
         .constructor<int, int>()
+        .function("setCamera", &PathTracer::setCamera)
+        .function("resetCamera", &PathTracer::resetCamera)
+        .function("pickFocusDistance", &PathTracer::pickFocusDistance)
         .function("setEnvironmentMap", &PathTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &PathTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &PathTracer::clearEnvironmentMap)
@@ -787,11 +1226,17 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .function("getAccumulatedSamples", &PathTracer::getAccumulatedSamples)
         .function("renderPass", &PathTracer::renderPass)
         .function("renderPassWithMeshes", &PathTracer::renderPassWithMeshes)
+        .function("renderTilePassWithMeshes", &PathTracer::renderTilePassWithMeshes)
         .function("getBufferPointer", &PathTracer::getBufferPointer)
-        .function("getLastMetrics", &PathTracer::getLastMetrics);
+        .function("getTileLinearPointer", &PathTracer::getTileLinearPointer)
+        .function("getLastMetrics", &PathTracer::getLastMetrics)
+        .function("getLastTileMetrics", &PathTracer::getLastTileMetrics);
 
     emscripten::class_<DistributionRayTracer>("DistributionRayTracer")
         .constructor<int, int>()
+        .function("setCamera", &DistributionRayTracer::setCamera)
+        .function("resetCamera", &DistributionRayTracer::resetCamera)
+        .function("pickFocusDistance", &DistributionRayTracer::pickFocusDistance)
         .function("setEnvironmentMap", &DistributionRayTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &DistributionRayTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &DistributionRayTracer::clearEnvironmentMap)
@@ -802,11 +1247,17 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .function("getAccumulatedSamples", &DistributionRayTracer::getAccumulatedSamples)
         .function("renderPass", &DistributionRayTracer::renderPass)
         .function("renderPassWithMeshes", &DistributionRayTracer::renderPassWithMeshes)
+        .function("renderTilePassWithMeshes", &DistributionRayTracer::renderTilePassWithMeshes)
         .function("getBufferPointer", &DistributionRayTracer::getBufferPointer)
-        .function("getLastMetrics", &DistributionRayTracer::getLastMetrics);
+        .function("getTileLinearPointer", &DistributionRayTracer::getTileLinearPointer)
+        .function("getLastMetrics", &DistributionRayTracer::getLastMetrics)
+        .function("getLastTileMetrics", &DistributionRayTracer::getLastTileMetrics);
 
     emscripten::class_<AmbientOcclusionTracer>("AmbientOcclusionTracer")
         .constructor<int, int>()
+        .function("setCamera", &AmbientOcclusionTracer::setCamera)
+        .function("resetCamera", &AmbientOcclusionTracer::resetCamera)
+        .function("pickFocusDistance", &AmbientOcclusionTracer::pickFocusDistance)
         .function("setEnvironmentMap", &AmbientOcclusionTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &AmbientOcclusionTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &AmbientOcclusionTracer::clearEnvironmentMap)
@@ -817,8 +1268,11 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .function("getAccumulatedSamples", &AmbientOcclusionTracer::getAccumulatedSamples)
         .function("renderPass", &AmbientOcclusionTracer::renderPass)
         .function("renderPassWithMeshes", &AmbientOcclusionTracer::renderPassWithMeshes)
+        .function("renderTilePassWithMeshes", &AmbientOcclusionTracer::renderTilePassWithMeshes)
         .function("getBufferPointer", &AmbientOcclusionTracer::getBufferPointer)
-        .function("getLastMetrics", &AmbientOcclusionTracer::getLastMetrics);
+        .function("getTileLinearPointer", &AmbientOcclusionTracer::getTileLinearPointer)
+        .function("getLastMetrics", &AmbientOcclusionTracer::getLastMetrics)
+        .function("getLastTileMetrics", &AmbientOcclusionTracer::getLastTileMetrics);
 
     emscripten::value_object<Vec3f>("Vec3f")
         .field("x", +[](const Vec3f& v) -> float { return v[0]; }, +[](Vec3f& v, float val) { v[0] = val; })

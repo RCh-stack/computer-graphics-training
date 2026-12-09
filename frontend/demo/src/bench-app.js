@@ -108,10 +108,16 @@ function getRtaoParams() {
 function updateModeAndHeadersUI() {
     const mode = modeSelect ? modeSelect.value : 'quad';
     const isQuad = mode === 'quad';
+    const isPerf = mode === 'scaling' || mode === 'simd_compare';
 
     if (groupPairAlgos) {
-        groupPairAlgos.classList.toggle('hidden', isQuad);
+        groupPairAlgos.classList.toggle('hidden', isQuad || isPerf);
     }
+
+    const groupPerfOptions = document.getElementById('group-perf-options');
+    const groupScalingEngine = document.getElementById('group-scaling-engine');
+    if (groupPerfOptions) groupPerfOptions.classList.toggle('hidden', !isPerf);
+    if (groupScalingEngine) groupScalingEngine.classList.toggle('hidden', mode !== 'scaling');
 
     if (canvasGrid) {
         canvasGrid.className = isQuad
@@ -139,6 +145,39 @@ function updateModeAndHeadersUI() {
     const badgeD = document.getElementById('badge-algo-d-time');
 
     const thead = document.getElementById('metrics-table-head');
+
+    if (isPerf) {
+        const perfAlgoKey = document.getElementById('bench-perf-algo')?.value || 'pt';
+        if (mode === 'scaling') {
+            if (dotA) dotA.className = 'w-2 h-2 rounded-full bg-pink-500 shrink-0';
+            if (titleA) titleA.innerText = 'База: 1 поток (1T)';
+            if (badgeA) badgeA.className = 'text-[11px] font-mono text-pink-500 font-bold shrink-0';
+
+            if (dotB) dotB.className = 'w-2 h-2 rounded-full bg-cyan-500 shrink-0';
+            if (titleB) titleB.innerText = 'Пул Web Workers (Макс. T)';
+            if (badgeB) badgeB.className = 'text-[11px] font-mono text-cyan-500 font-bold shrink-0';
+
+            if (dotC) dotC.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+            if (titleC) titleC.innerText = 'Карта разности ΔI (1T vs PT)';
+            if (badgeC) badgeC.className = 'text-[11px] font-mono text-emerald-500 font-bold shrink-0';
+        } else {
+            if (dotA) dotA.className = 'w-2 h-2 rounded-full bg-amber-500 shrink-0';
+            if (titleA) titleA.innerText = 'Scalar WASM (engine.wasm)';
+            if (badgeA) badgeA.className = 'text-[11px] font-mono text-amber-500 font-bold shrink-0';
+
+            if (dotB) dotB.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+            if (titleB) titleB.innerText = 'SIMD WASM (-msimd128)';
+            if (badgeB) badgeB.className = 'text-[11px] font-mono text-emerald-500 font-bold shrink-0';
+
+            if (dotC) dotC.className = 'w-2 h-2 rounded-full bg-blue-500 shrink-0';
+            if (titleC) titleC.innerText = 'Карта разности ΔI (Scalar vs SIMD)';
+            if (badgeC) badgeC.className = 'text-[11px] font-mono text-blue-500 font-bold shrink-0';
+        }
+
+        if (groupDrtLens) groupDrtLens.classList.toggle('hidden', perfAlgoKey !== 'drt');
+        if (groupRtaoParams) groupRtaoParams.classList.toggle('hidden', perfAlgoKey !== 'ao');
+        return;
+    }
 
     if (isQuad) {
         const rt = BENCH_ALGORITHMS.rt;
@@ -1708,6 +1747,34 @@ async function startBenchmark() {
             await runQuadSweep();
         } else if (mode === 'convergence') {
             await runConvergenceSweep();
+        } else if (mode === 'scaling' || mode === 'simd_compare') {
+            const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS['640x360'];
+            const scene = BENCH_SCENES[sceneSelect.value];
+            activeWidth = res.width;
+            activeHeight = res.height;
+            [canvasA, canvasB, canvasDiff].forEach((c) => {
+                if (c) { c.width = res.width; c.height = res.height; }
+            });
+            lastRunMode = mode;
+            const perfHelpers = {
+                scene,
+                width: res.width,
+                height: res.height,
+                targetSpp: parseInt(sppSlider.value, 10) || 16,
+                useBvh: isBvhEnabled(),
+                drtLens: getDrtLensParams(),
+                aoParams: getRtaoParams(),
+                ctxA, ctxB, ctxDiff,
+                putRgbaToCanvas,
+                setProgress,
+                hexToVec3f,
+                isCancelled: () => cancelRequested
+            };
+            if (mode === 'scaling') {
+                await window.BenchPerf?.runThreadScalingSweep(perfHelpers);
+            } else {
+                await window.BenchPerf?.runSimdComparisonSweep(perfHelpers);
+            }
         } else {
             await runStandardOrEqualTime(mode);
         }
@@ -1735,6 +1802,10 @@ function exportBenchmarkCsv() {
     const { aperture, focalDistance } = getDrtLensParams();
     const ao = getRtaoParams();
     const aoMeta = `R_max=${ao.maxDistance.toFixed(1)};AO_лучей=${ao.aoRaysPerHit};Выборка=${ao.samplingMode === 0 ? 'Cosine' : 'Uniform'};Falloff=${ao.falloffPower.toFixed(1)}`;
+
+    if ((lastRunMode === 'scaling' || lastRunMode === 'simd_compare') && window.BenchPerf) {
+        if (window.BenchPerf.exportLastCsv(sceneName, activeWidth, activeHeight)) return;
+    }
 
     if (lastRunMode === 'quad' && lastQuadData) {
         const { rt, drt, pt, ao: aoMetrics, cmpDrtVsRt, cmpPtVsRt, cmpAoVsRt, envImpact } = lastQuadData;
@@ -2037,9 +2108,16 @@ aoFalloffSlider?.addEventListener('input', () => {
 modeSelect.addEventListener('change', () => {
     const mode = modeSelect.value;
     modeHint.innerText = BENCH_MODE_HINTS[mode] || '';
-    document.getElementById('group-standard-spp').classList.toggle('hidden', mode !== 'standard' && mode !== 'quad');
+    document.getElementById('group-standard-spp').classList.toggle(
+        'hidden',
+        mode !== 'standard' && mode !== 'quad' && mode !== 'scaling' && mode !== 'simd_compare'
+    );
     document.getElementById('group-equal-time').classList.toggle('hidden', mode !== 'equal_time');
     document.getElementById('group-convergence').classList.toggle('hidden', mode !== 'convergence');
+    updateModeAndHeadersUI();
+});
+
+document.getElementById('bench-perf-algo')?.addEventListener('change', () => {
     updateModeAndHeadersUI();
 });
 
@@ -2062,13 +2140,16 @@ sppSlider.addEventListener('input', () => {
 btnRun.addEventListener('click', startBenchmark);
 btnStop.addEventListener('click', () => {
     cancelRequested = true;
+    window.BenchPerf?.cancelActivePool();
     setProgress(0, 'Остановка...');
 });
 btnExportCsv.addEventListener('click', exportBenchmarkCsv);
 
 document.getElementById('theme-toggle')?.addEventListener('click', () => {
     setTimeout(() => {
-        if (lastRunMode === 'quad' && lastQuadData) {
+        if (lastRunMode === 'scaling' || lastRunMode === 'simd_compare') {
+            window.BenchPerf?.redrawLastCharts();
+        } else if (lastRunMode === 'quad' && lastQuadData) {
             drawRaysBarChartQuad(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
             drawQuadTimeChart(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
         } else {
@@ -2082,7 +2163,9 @@ document.getElementById('theme-toggle')?.addEventListener('click', () => {
 
 window.Module = {
     onRuntimeInitialized: function() {
-        statusDiv.innerText = "✓ Wasm Готов";
+        const hasSimd = window.RenderWorkerPool?.supportsWasmSimd();
+        const maxT = window.RenderWorkerPool?.getMaxWorkerCount() || 1;
+        statusDiv.innerText = hasSimd ? `✓ Wasm + SIMD · ${maxT}T` : `✓ Wasm Готов · ${maxT}T`;
         statusDiv.className = "px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20";
 
         try {

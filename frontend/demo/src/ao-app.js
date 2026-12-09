@@ -1,5 +1,8 @@
 let cppAoTracer = null;
 let cppPreviewAoTracer = null;
+let aoWorkerPool = null;
+let aoWorkerReady = false;
+let aoCameraController = null;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -158,6 +161,7 @@ function updateAdaptivePreviewScale(renderedScale, elapsedMs) {
 
 function stopProgressiveRender() {
     activeJobId++;
+    aoWorkerPool?.cancel();
     if (progressiveRafId !== null) {
         cancelAnimationFrame(progressiveRafId);
         progressiveRafId = null;
@@ -213,6 +217,7 @@ function executeInteractivePreview() {
     const { spheresVector, meshesVector, lightsVector } = buildWasmSceneVectors();
 
     const t0 = performance.now();
+    aoCameraController?.applyToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     applyAoParamsToTracer(preview.tracer, 2);
@@ -254,6 +259,56 @@ function startProgressiveRender() {
     const effectiveGoalSpp = aoState.outputMode === 2 ? Math.min(desiredSpp, 4) : desiredSpp;
     const backgroundColor = hexToVec3f(bgColorInput.value);
 
+    if (aoWorkerReady && aoWorkerPool && window.RenderWorkerPool) {
+        const sceneData = window.RenderWorkerPool.serializeSceneObjects(aoSceneObjects);
+        const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(aoSceneObjects);
+        const camera = aoCameraController ? aoCameraController.getCamera() : null;
+        const useAnyHit = aoState.falloffPower <= 1e-4 ? aoState.useAnyHit : false;
+
+        aoWorkerPool.renderTiledFrame({
+            algo: 'ao',
+            width: WIDTH,
+            height: HEIGHT,
+            tileSize: 64,
+            targetSpp: effectiveGoalSpp,
+            sceneData,
+            envMap,
+            textures,
+            camera,
+            fov: fovValue,
+            bgColor: backgroundColor,
+            stepIndex: 4,
+            seed: 42,
+            aoParams: {
+                maxDistance: aoState.maxDistance,
+                aoRaysPerHit: aoState.aoRaysPerHit,
+                samplingMode: aoState.samplingMode,
+                outputMode: aoState.outputMode,
+                useAnyHit,
+                falloffPower: aoState.falloffPower,
+                ignoreGlass: aoState.ignoreGlass
+            },
+            onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
+                if (jobId !== activeJobId) return;
+                window.RenderWorkerPool.blitTileToContext(ctx, fullImgData, rgbaOut, WIDTH, x0, y0, x1, y1);
+            },
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+                if (jobId !== activeJobId) return;
+                window.lastAoMetrics = metrics;
+                const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
+                if (sppProgressBar) sppProgressBar.style.width = `${pct}%`;
+                const cfg = aoWorkerPool.getConfig();
+                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+            }
+        }).catch((err) => {
+            console.warn('AO WorkerPool fallback to main thread:', err);
+            aoWorkerReady = false;
+            if (jobId === activeJobId) startProgressiveRender();
+        });
+        return;
+    }
+
+    aoCameraController?.applyToTracer(cppAoTracer);
     cppAoTracer.reset();
     cppAoTracer.setSeed(42);
     applyAoParamsToTracer(cppAoTracer);
@@ -330,6 +385,7 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearAoWasmSphereCache();
     aoSceneObjects = cloneAoSceneObjects(preset.objects);
     selectedObjectId = null;
+    aoCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
@@ -638,6 +694,30 @@ window.Module = {
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
             syncAllTracersWithTextures();
             syncAoControlsFromState();
+
+            if (window.DemoCameraController && !aoCameraController) {
+                aoCameraController = window.DemoCameraController.attach({
+                    canvas,
+                    defaultPosition: { x: 0, y: 0, z: 0 },
+                    defaultTarget: { x: 0, y: 0, z: -12 },
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                });
+            }
+
+            if (window.RenderWorkerPool && typeof Worker !== 'undefined') {
+                aoWorkerPool = window.RenderWorkerPool.createPool({
+                    workerCount: window.RenderWorkerPool.getMaxWorkerCount(),
+                    engineMode: window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar'
+                });
+                aoWorkerPool.ensureReady().then((info) => {
+                    aoWorkerReady = true;
+                    statusDiv.innerText = `✓ Wasm ${info.simdEnabled ? 'SIMD' : 'Scalar'} · ${info.workerCount}T`;
+                }).catch((err) => {
+                    console.warn('AO WorkerPool init skipped:', err);
+                    aoWorkerReady = false;
+                });
+            }
+
             renderOutliner();
             updateStepUI();
             triggerRender();
