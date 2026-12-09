@@ -10,7 +10,7 @@
 #include "material.h"
 #include "render_metrics.h"
 
-struct BVHNode
+struct alignas(16) BVHNode
 {
     Vec3f bboxMin;
     uint32_t leftFirst;
@@ -252,6 +252,78 @@ struct Mesh
         );
     }
 
+#if defined(__wasm_simd128__)
+    static inline bool intersectBox(
+        const Vec3f &orig,
+        const Vec3f &invDir,
+        const Vec3f &bmin,
+        const Vec3f &bmax,
+        float minDist,
+        float maxDist,
+        float &outTNear)
+    {
+        const v128_t orig4 = wasm_f32x4_make(orig.x, orig.y, orig.z, 0.0f);
+        const v128_t invDir4 = wasm_f32x4_make(invDir.x, invDir.y, invDir.z, 1.0f);
+        const v128_t vMin = wasm_f32x4_make(bmin.x, bmin.y, bmin.z, 0.0f);
+        const v128_t vMax = wasm_f32x4_make(bmax.x, bmax.y, bmax.z, 0.0f);
+
+        const v128_t t1 = wasm_f32x4_mul(wasm_f32x4_sub(vMin, orig4), invDir4);
+        const v128_t t2 = wasm_f32x4_mul(wasm_f32x4_sub(vMax, orig4), invDir4);
+
+        const v128_t vTmin = wasm_f32x4_pmin(t1, t2);
+        const v128_t vTmax = wasm_f32x4_pmax(t1, t2);
+
+        const v128_t minShuf1 = wasm_i32x4_shuffle(vTmin, vTmin, 1, 2, 0, 3);
+        const v128_t minShuf2 = wasm_i32x4_shuffle(vTmin, vTmin, 2, 0, 1, 3);
+        const v128_t max3Min = wasm_f32x4_pmax(vTmin, wasm_f32x4_pmax(minShuf1, minShuf2));
+
+        const v128_t maxShuf1 = wasm_i32x4_shuffle(vTmax, vTmax, 1, 2, 0, 3);
+        const v128_t maxShuf2 = wasm_i32x4_shuffle(vTmax, vTmax, 2, 0, 1, 3);
+        const v128_t min3Max = wasm_f32x4_pmin(vTmax, wasm_f32x4_pmin(maxShuf1, maxShuf2));
+
+        const float tmin = std::max(minDist, wasm_f32x4_extract_lane(max3Min, 0));
+        const float tmax = std::min(maxDist, wasm_f32x4_extract_lane(min3Max, 0));
+        if (tmin > tmax) return false;
+        outTNear = tmin;
+        return true;
+    }
+
+    static inline bool intersectBoxNodeSimd(
+        v128_t orig4,
+        v128_t invDir4,
+        v128_t maskXYZ,
+        const BVHNode &node,
+        float minDist,
+        float maxDist,
+        float &outTNear)
+    {
+        // Clear lane 3 (integer leftFirst/triCount) with bitwise AND to prevent x86 subnormal float stalls!
+        const v128_t vMin = wasm_v128_and(wasm_v128_load(&node.bboxMin), maskXYZ);
+        const v128_t vMax = wasm_v128_and(wasm_v128_load(&node.bboxMax), maskXYZ);
+
+        const v128_t t1 = wasm_f32x4_mul(wasm_f32x4_sub(vMin, orig4), invDir4);
+        const v128_t t2 = wasm_f32x4_mul(wasm_f32x4_sub(vMax, orig4), invDir4);
+
+        const v128_t vTmin = wasm_f32x4_pmin(t1, t2);
+        const v128_t vTmax = wasm_f32x4_pmax(t1, t2);
+
+        // Place minDist into lane 3 of vTmin and maxDist into lane 3 of vTmax, then reduce all 4 lanes in 2 steps!
+        const v128_t min4 = wasm_f32x4_replace_lane(vTmin, 3, minDist);
+        const v128_t max4 = wasm_f32x4_replace_lane(vTmax, 3, maxDist);
+
+        const v128_t minP1 = wasm_f32x4_pmax(min4, wasm_i32x4_shuffle(min4, min4, 1, 0, 3, 2));
+        const v128_t minP2 = wasm_f32x4_pmax(minP1, wasm_i32x4_shuffle(minP1, minP1, 2, 3, 0, 1));
+
+        const v128_t maxP1 = wasm_f32x4_pmin(max4, wasm_i32x4_shuffle(max4, max4, 1, 0, 3, 2));
+        const v128_t maxP2 = wasm_f32x4_pmin(maxP1, wasm_i32x4_shuffle(maxP1, maxP1, 2, 3, 0, 1));
+
+        const float tmin = wasm_f32x4_extract_lane(minP2, 0);
+        const float tmax = wasm_f32x4_extract_lane(maxP2, 0);
+        if (tmin > tmax) return false;
+        outTNear = tmin;
+        return true;
+    }
+#else
     static inline bool intersectBox(
         const Vec3f &orig,
         const Vec3f &invDir,
@@ -275,6 +347,7 @@ struct Mesh
         outTNear = tmin;
         return true;
     }
+#endif
 
     inline bool intersectLocalTriangle(
         const Vec3f &localOrig,
@@ -362,6 +435,11 @@ struct Mesh
             uint32_t stack[64];
             int stackPtr = 0;
             stack[stackPtr++] = 0;
+#if defined(__wasm_simd128__)
+            const v128_t localOrig4 = wasm_f32x4_make(localOrig.x, localOrig.y, localOrig.z, 0.0f);
+            const v128_t localInvDir4 = wasm_f32x4_make(localInvDir.x, localInvDir.y, localInvDir.z, 0.0f);
+            const v128_t maskXYZ = wasm_i32x4_make(-1, -1, -1, 0);
+#endif
 
             while (stackPtr > 0) {
                 const BVHNode &node = bvhNodes[stack[--stackPtr]];
@@ -388,8 +466,13 @@ struct Mesh
                     metrics.aabbTests += 2.0;
 
                     float tNearL = 0.f, tNearR = 0.f;
+#if defined(__wasm_simd128__)
+                    const bool hitL = intersectBoxNodeSimd(localOrig4, localInvDir4, maskXYZ, bvhNodes[leftIdx], localMinDist, bestLocalT, tNearL);
+                    const bool hitR = intersectBoxNodeSimd(localOrig4, localInvDir4, maskXYZ, bvhNodes[rightIdx], localMinDist, bestLocalT, tNearR);
+#else
                     const bool hitL = intersectBox(localOrig, localInvDir, bvhNodes[leftIdx].bboxMin, bvhNodes[leftIdx].bboxMax, localMinDist, bestLocalT, tNearL);
                     const bool hitR = intersectBox(localOrig, localInvDir, bvhNodes[rightIdx].bboxMin, bvhNodes[rightIdx].bboxMax, localMinDist, bestLocalT, tNearR);
+#endif
 
                     if (hitL && hitR) {
                         if (tNearL < tNearR) {
@@ -463,6 +546,11 @@ struct Mesh
         uint32_t stack[64];
         int stackPtr = 0;
         stack[stackPtr++] = 0;
+#if defined(__wasm_simd128__)
+        const v128_t localOrig4 = wasm_f32x4_make(localOrig.x, localOrig.y, localOrig.z, 0.0f);
+        const v128_t localInvDir4 = wasm_f32x4_make(localInvDir.x, localInvDir.y, localInvDir.z, 0.0f);
+        const v128_t maskXYZ = wasm_i32x4_make(-1, -1, -1, 0);
+#endif
 
         while (stackPtr > 0) {
             const BVHNode &node = bvhNodes[stack[--stackPtr]];
@@ -486,12 +574,21 @@ struct Mesh
                 metrics.aabbTests += 2.0;
 
                 float tNearL = 0.f, tNearR = 0.f;
+#if defined(__wasm_simd128__)
+                if (intersectBoxNodeSimd(localOrig4, localInvDir4, maskXYZ, bvhNodes[leftIdx], localMinDist, localMaxDist, tNearL)) {
+                    stack[stackPtr++] = leftIdx;
+                }
+                if (intersectBoxNodeSimd(localOrig4, localInvDir4, maskXYZ, bvhNodes[rightIdx], localMinDist, localMaxDist, tNearR)) {
+                    stack[stackPtr++] = rightIdx;
+                }
+#else
                 if (intersectBox(localOrig, localInvDir, bvhNodes[leftIdx].bboxMin, bvhNodes[leftIdx].bboxMax, localMinDist, localMaxDist, tNearL)) {
                     stack[stackPtr++] = leftIdx;
                 }
                 if (intersectBox(localOrig, localInvDir, bvhNodes[rightIdx].bboxMin, bvhNodes[rightIdx].bboxMax, localMinDist, localMaxDist, tNearR)) {
                     stack[stackPtr++] = rightIdx;
                 }
+#endif
             }
         }
 

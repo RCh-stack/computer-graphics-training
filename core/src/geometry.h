@@ -6,6 +6,10 @@
 #include <cassert>
 #include <iostream>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 template <size_t DIM, typename T> struct vec {
     vec() { for (size_t i=DIM; i--; data_[i] = T()); }
           T& operator[](const size_t i)       { assert(i<DIM); return data_[i]; }
@@ -33,8 +37,17 @@ template <typename T> struct vec<3,T> {
     vec(T X, T Y, T Z) : x(X), y(Y), z(Z) {}
           T& operator[](const size_t i)       { assert(i<3); return i<=0 ? x : (1==i ? y : z); }
     const T& operator[](const size_t i) const { assert(i<3); return i<=0 ? x : (1==i ? y : z); }
-    float norm() const { return std::sqrt(x*x+y*y+z*z); }
-    vec<3,T> & normalize(T l=1) { *this = (*this)*(l/norm()); return *this; }
+    inline float norm() const { return std::sqrt(x*x+y*y+z*z); }
+    inline vec<3,T> & normalize(T l=1) {
+        const float n = norm();
+        if (n > 1e-12f) {
+            const float inv = static_cast<float>(l) / n;
+            x = static_cast<T>(x * inv);
+            y = static_cast<T>(y * inv);
+            z = static_cast<T>(z * inv);
+        }
+        return *this;
+    }
     T x,y,z;
 };
 
@@ -76,7 +89,32 @@ template<size_t DIM,typename T> vec<DIM,T> operator-(const vec<DIM,T> &lhs) {
     return lhs*T(-1);
 }
 
-template <typename T> vec<3,T> cross(vec<3,T> v1, vec<3,T> v2) {
+// Fast direct Vec3f overloads (avoid generic loop & branchy operator[])
+inline float operator*(const Vec3f &lhs, const Vec3f &rhs) {
+    return lhs.x * rhs.x + lhs.y * rhs.y + lhs.z * rhs.z;
+}
+
+inline Vec3f operator+(const Vec3f &lhs, const Vec3f &rhs) {
+    return Vec3f(lhs.x + rhs.x, lhs.y + rhs.y, lhs.z + rhs.z);
+}
+
+inline Vec3f operator-(const Vec3f &lhs, const Vec3f &rhs) {
+    return Vec3f(lhs.x - rhs.x, lhs.y - rhs.y, lhs.z - rhs.z);
+}
+
+inline Vec3f operator*(const Vec3f &lhs, float rhs) {
+    return Vec3f(lhs.x * rhs, lhs.y * rhs, lhs.z * rhs);
+}
+
+inline Vec3f operator*(float lhs, const Vec3f &rhs) {
+    return Vec3f(rhs.x * lhs, rhs.y * lhs, rhs.z * lhs);
+}
+
+inline Vec3f operator-(const Vec3f &lhs) {
+    return Vec3f(-lhs.x, -lhs.y, -lhs.z);
+}
+
+template <typename T> inline vec<3,T> cross(const vec<3,T> &v1, const vec<3,T> &v2) {
     return vec<3,T>(v1.y*v2.z - v1.z*v2.y, v1.z*v2.x - v1.x*v2.z, v1.x*v2.y - v1.y*v2.x);
 }
 

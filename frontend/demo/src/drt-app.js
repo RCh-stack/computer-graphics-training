@@ -1,5 +1,8 @@
 let cppDistributionTracer = null;
 let cppPreviewDistributionTracer = null;
+let drtWorkerPool = null;
+let drtWorkerReady = false;
+let drtCameraController = null;
 
 const drtCanvas = document.getElementById('test-canvas');
 const drtCtx = drtCanvas.getContext('2d');
@@ -124,6 +127,7 @@ function updateDrtAdaptivePreviewScale(renderedScale, elapsedMs) {
 
 function stopDrtProgressiveRender() {
     drtActiveJobId++;
+    drtWorkerPool?.cancel();
     if (drtProgressiveRafId !== null) {
         cancelAnimationFrame(drtProgressiveRafId);
         drtProgressiveRafId = null;
@@ -180,6 +184,7 @@ function executeDrtInteractivePreview() {
     const previewStep = Math.min(drtCurrentStepIndex, 1);
 
     const t0 = performance.now();
+    drtCameraController?.applyToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     preview.tracer.setCameraLens(drtAperture, drtFocalDistance);
@@ -223,6 +228,47 @@ function startDrtProgressiveRender() {
     const effectiveGoalSpp = desiredSpp;
     const backgroundColor = drtHexToVec3f(drtBgColorInput.value);
 
+    if (drtWorkerReady && drtWorkerPool && window.RenderWorkerPool) {
+        const sceneData = window.RenderWorkerPool.serializeSceneObjects(drtSceneObjects);
+        const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(drtSceneObjects);
+        const camera = drtCameraController ? drtCameraController.getCamera() : null;
+
+        drtWorkerPool.renderTiledFrame({
+            algo: 'drt',
+            width: DRT_WIDTH,
+            height: DRT_HEIGHT,
+            tileSize: 64,
+            targetSpp: effectiveGoalSpp,
+            sceneData,
+            envMap,
+            textures,
+            camera,
+            fov: fovValue,
+            bgColor: backgroundColor,
+            stepIndex: drtCurrentStepIndex,
+            seed: 42,
+            drtLens: { aperture: drtAperture, focalDistance: drtFocalDistance },
+            onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
+                if (jobId !== drtActiveJobId) return;
+                window.RenderWorkerPool.blitTileToContext(drtCtx, drtFullImgData, rgbaOut, DRT_WIDTH, x0, y0, x1, y1);
+            },
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+                if (jobId !== drtActiveJobId) return;
+                window.lastDrtMetrics = metrics;
+                const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
+                if (drtSppProgressBar) drtSppProgressBar.style.width = `${pct}%`;
+                const cfg = drtWorkerPool.getConfig();
+                drtTimerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+            }
+        }).catch((err) => {
+            console.warn('DRT WorkerPool fallback to main thread:', err);
+            drtWorkerReady = false;
+            if (jobId === drtActiveJobId) startDrtProgressiveRender();
+        });
+        return;
+    }
+
+    drtCameraController?.applyToTracer(cppDistributionTracer);
     cppDistributionTracer.reset();
     cppDistributionTracer.setSeed(42);
     cppDistributionTracer.setCameraLens(drtAperture, drtFocalDistance);
@@ -301,6 +347,7 @@ drtScenePresetSelect?.addEventListener('change', (e) => {
     clearDrtWasmSphereCache();
     drtSceneObjects = cloneDrtSceneObjects(preset.objects);
     drtSelectedObjectId = null;
+    drtCameraController?.reset(false);
 
     drtFovInput.value = preset.fov.toFixed(2);
     drtBgColorInput.value = preset.bgColor;
@@ -568,6 +615,29 @@ function bindDrtEnvironmentControls() {
 
 bindDrtEnvironmentControls();
 
+function handleDrtClickFocus({ normX, normY }) {
+    if (!cppDistributionTracer || typeof cppDistributionTracer.pickFocusDistance !== 'function') return;
+    drtCameraController?.applyToTracer(cppDistributionTracer);
+    const fovValue = parseFloat(drtFovInput.value);
+    const { spheresVector, meshesVector, lightsVector } = buildDrtWasmSceneVectors();
+    const pickedDist = cppDistributionTracer.pickFocusDistance(normX, normY, fovValue, spheresVector, meshesVector);
+    spheresVector.delete();
+    meshesVector.delete();
+    lightsVector.delete();
+
+    if (pickedDist > 0) {
+        const minF = drtFocusInput ? parseFloat(drtFocusInput.min) || 1.0 : 1.0;
+        const maxF = drtFocusInput ? parseFloat(drtFocusInput.max) || 35.0 : 35.0;
+        drtFocalDistance = Math.max(minF, Math.min(maxF, pickedDist));
+        if (drtFocusInput) drtFocusInput.value = drtFocalDistance.toFixed(1);
+        if (drtFocusLabel) drtFocusLabel.innerText = drtFocalDistance.toFixed(1);
+        window.Toast?.info('Фокус наведён', `Плоскость фокусировки: ${drtFocalDistance.toFixed(2)}`);
+        triggerDrtRender({ interactive: false });
+    } else {
+        window.Toast?.info('Мимо объектов', 'Кликните по сфере или 3D-модели для наведения фокуса');
+    }
+}
+
 window.Module = {
     onRuntimeInitialized: function() {
         drtStatusDiv.innerText = "✓ Wasm Готов";
@@ -577,6 +647,32 @@ window.Module = {
             cppDistributionTracer = new Module.DistributionRayTracer(DRT_WIDTH, DRT_HEIGHT);
             ensureDrtPreviewResources(DRT_DEFAULT_PREVIEW_SCALE);
             syncDrtTracersWithTextures();
+
+            if (window.DemoCameraController && !drtCameraController) {
+                drtCameraController = window.DemoCameraController.attach({
+                    canvas: drtCanvas,
+                    defaultPosition: { x: 0, y: 0, z: 0 },
+                    defaultTarget: { x: 0, y: 0, z: -12 },
+                    enableClickFocus: true,
+                    onCameraChange: ({ interactive }) => triggerDrtRender({ interactive }),
+                    onClickFocus: handleDrtClickFocus
+                });
+            }
+
+            if (window.RenderWorkerPool && typeof Worker !== 'undefined') {
+                drtWorkerPool = window.RenderWorkerPool.createPool({
+                    workerCount: window.RenderWorkerPool.getMaxWorkerCount(),
+                    engineMode: window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar'
+                });
+                drtWorkerPool.ensureReady().then((info) => {
+                    drtWorkerReady = true;
+                    drtStatusDiv.innerText = `✓ Wasm ${info.simdEnabled ? 'SIMD' : 'Scalar'} · ${info.workerCount}T`;
+                }).catch((err) => {
+                    console.warn('DRT WorkerPool init skipped:', err);
+                    drtWorkerReady = false;
+                });
+            }
+
             renderDrtOutliner();
             updateDrtStepUI();
             triggerDrtRender();

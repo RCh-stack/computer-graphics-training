@@ -1,0 +1,12 @@
+{
+  "title": "Ray-Traced Ambient Occlusion",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "AMBIENT_OCCLUSION_LOOP",
+      "config": {
+        "rMax": 115
+      }
+    }
+  ]
+}

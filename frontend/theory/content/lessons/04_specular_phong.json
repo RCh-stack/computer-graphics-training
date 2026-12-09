@@ -1,0 +1,14 @@
+{
+  "title": "Зеркальные блики (Фонг)",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "SPECULAR_REFLECTION_2D",
+      "config": {
+        "lightAngle": -40,
+        "viewAngle": 32,
+        "shininess": 24
+      }
+    }
+  ]
+}

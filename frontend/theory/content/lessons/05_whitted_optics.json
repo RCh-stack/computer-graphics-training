@@ -1,0 +1,12 @@
+{
+  "title": "Тени, отражение и закон Снеллиуса",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "SHADOWS_AND_REFRACTION",
+      "config": {
+        "ior": 1.5
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "title": "Трассировка пути (Path Tracing GI)",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "PATH_TRACING_MC",
+      "config": {
+        "maxBounces": 4
+      }
+    }
+  ]
+}

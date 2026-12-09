@@ -1,0 +1,12 @@
+{
+  "title": "Распределённая трассировка (Кук)",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "DISTRIBUTION_RAY_TRACING",
+      "config": {
+        "spread": 26
+      }
+    }
+  ]
+}

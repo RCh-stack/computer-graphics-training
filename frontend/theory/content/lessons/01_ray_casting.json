@@ -1,0 +1,12 @@
+{
+  "title": "Генерация первичных лучей",
+  "blocks": [
+    {
+      "type": "widget",
+      "widgetId": "RAY_CASTING_BASICS",
+      "config": {
+        "fovDeg": 56
+      }
+    }
+  ]
+}
