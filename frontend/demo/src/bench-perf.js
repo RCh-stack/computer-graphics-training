@@ -606,10 +606,327 @@ window.BenchPerf = (() => {
         return lastPerfData;
     }
 
+    function drawDenoiseQmcCharts(data) {
+        const cLeft = document.getElementById('chart-rays');
+        const cRight = document.getElementById('chart-convergence');
+        const colors = getThemeChartColors();
+
+        if (cLeft) {
+            const ctx = cLeft.getContext('2d');
+            const w = cLeft.width;
+            const h = cLeft.height;
+            ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = colors.bg;
+            ctx.fillRect(0, 0, w, h);
+
+            const items = [
+                { label: `${data.lowSpp} SPP PRNG`, value: data.cmpPrng.psnr, color: '#f43f5e' },
+                { label: `${data.lowSpp} SPP QMC+MIS`, value: data.cmpQmc.psnr, color: '#f59e0b' },
+                { label: `${data.lowSpp} SPP + À-Trous`, value: data.cmpDenoised.psnr, color: '#10b981' }
+            ];
+
+            const pad = { l: 56, r: 24, t: 24, b: 36 };
+            const plotW = w - pad.l - pad.r;
+            const plotH = h - pad.t - pad.b;
+            const maxVal = Math.max(...items.map((x) => Number.isFinite(x.value) ? x.value : 0), 35) * 1.15;
+
+            ctx.strokeStyle = colors.grid;
+            for (let g = 0; g <= 4; g++) {
+                const y = pad.t + (plotH * g) / 4;
+                ctx.beginPath();
+                ctx.moveTo(pad.l, y);
+                ctx.lineTo(w - pad.r, y);
+                ctx.stroke();
+                ctx.fillStyle = colors.muted;
+                ctx.font = '10px ui-monospace, monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${(maxVal * (1 - g / 4)).toFixed(0)} dB`, pad.l - 6, y + 3);
+            }
+
+            const barGap = 24;
+            const barW = Math.max(36, (plotW - barGap * (items.length + 1)) / items.length);
+            items.forEach((item, idx) => {
+                const safeVal = Number.isFinite(item.value) ? item.value : maxVal;
+                const x = pad.l + barGap + idx * (barW + barGap);
+                const bh = Math.max(4, (safeVal / maxVal) * plotH);
+                const y = pad.t + plotH - bh;
+
+                ctx.fillStyle = item.color;
+                ctx.fillRect(x, y, barW, bh);
+
+                ctx.fillStyle = colors.text;
+                ctx.font = 'bold 11px ui-monospace, monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText(`${safeVal.toFixed(2)} dB`, x + barW / 2, y - 6);
+
+                ctx.fillStyle = colors.muted;
+                ctx.font = '10px ui-monospace, monospace';
+                ctx.fillText(item.label, x + barW / 2, h - 12);
+            });
+        }
+
+        if (cRight) {
+            const ctx = cRight.getContext('2d');
+            const w = cRight.width;
+            const h = cRight.height;
+            ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = colors.bg;
+            ctx.fillRect(0, 0, w, h);
+
+            const items = [
+                { label: `${data.lowSpp} SPP PRNG`, value: data.prngRes.wallTimeMs, color: '#f43f5e' },
+                { label: `${data.lowSpp} SPP + À-Trous`, value: data.qmcTotalWithDenoiseMs, color: '#10b981' },
+                { label: `GT (${data.gtSpp} SPP)`, value: data.gtRes.wallTimeMs, color: '#3b82f6' }
+            ];
+
+            const pad = { l: 58, r: 24, t: 24, b: 36 };
+            const plotW = w - pad.l - pad.r;
+            const plotH = h - pad.t - pad.b;
+            const maxMs = Math.max(...items.map((x) => x.value), 1) * 1.15;
+
+            ctx.strokeStyle = colors.grid;
+            for (let g = 0; g <= 4; g++) {
+                const y = pad.t + (plotH * g) / 4;
+                ctx.beginPath();
+                ctx.moveTo(pad.l, y);
+                ctx.lineTo(w - pad.r, y);
+                ctx.stroke();
+                ctx.fillStyle = colors.muted;
+                ctx.font = '10px ui-monospace, monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${(maxMs * (1 - g / 4)).toFixed(0)} ms`, pad.l - 6, y + 3);
+            }
+
+            const barGap = 24;
+            const barW = Math.max(36, (plotW - barGap * (items.length + 1)) / items.length);
+            items.forEach((item, idx) => {
+                const x = pad.l + barGap + idx * (barW + barGap);
+                const bh = Math.max(4, (item.value / maxMs) * plotH);
+                const y = pad.t + plotH - bh;
+
+                ctx.fillStyle = item.color;
+                ctx.fillRect(x, y, barW, bh);
+
+                ctx.fillStyle = colors.text;
+                ctx.font = 'bold 11px ui-monospace, monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText(`${item.value.toFixed(0)} ms`, x + barW / 2, y - 6);
+
+                ctx.fillStyle = colors.muted;
+                ctx.font = '10px ui-monospace, monospace';
+                ctx.fillText(item.label, x + barW / 2, h - 12);
+            });
+        }
+    }
+
+    async function runDenoiseQmcBenchmark(helpers) {
+        const {
+            scene, width, height, targetSpp, gtSpp, useBvh,
+            ctxA, ctxB, ctxDiff, putRgbaToCanvas, setProgress, hexToVec3f,
+            buildSceneVectors, isCancelled
+        } = helpers;
+
+        if (!window.RenderWorkerPool || typeof Module?.SceneDiagnostics !== 'function') {
+            window.Toast?.error('Модуль недоступен', 'Требуется SceneDiagnostics и RenderWorkerPool');
+            return null;
+        }
+
+        const lowSpp = Math.max(2, Math.min(32, targetSpp || 8));
+        const refSpp = Math.max(lowSpp * 4, gtSpp || 128);
+        const maxThreads = window.RenderWorkerPool.getMaxWorkerCount();
+        const engineMode = window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar';
+
+        const sceneData = window.RenderWorkerPool.serializeSceneObjects(scene.objects, { useBvh });
+        const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(scene.objects);
+        const bgColor = hexToVec3f(scene.bgColor);
+
+        const pool = window.RenderWorkerPool.createPool({
+            workerCount: maxThreads,
+            engineMode
+        });
+        activePool = pool;
+
+        const runPtPass = async (sppCount, samplingConfig, label, pctBase, pctSpan) => {
+            setProgress(pctBase, `${label} (${sppCount} SPP, ${maxThreads}T)...`);
+            const res = await pool.renderTiledFrame({
+                algo: 'pt',
+                width,
+                height,
+                tileSize: 64,
+                targetSpp: sppCount,
+                sceneData,
+                envMap,
+                textures,
+                fov: scene.fov,
+                bgColor,
+                stepIndex: 3,
+                samplingConfig,
+                seed: 42,
+                onPassComplete: ({ completedSpp, targetSpp: goal }) => {
+                    const p = pctBase + Math.round((completedSpp / Math.max(1, goal)) * pctSpan);
+                    setProgress(p, `${label}: ${completedSpp}/${goal} SPP`);
+                }
+            });
+            return res;
+        };
+
+        let prngRes = null;
+        let qmcRes = null;
+        let gtRes = null;
+
+        try {
+            await pool.ensureReady();
+            prngRes = await runPtPass(lowSpp, { useQmc: false, useMis: false }, 'PRNG (без QMC/MIS)', 5, 18);
+            if (!prngRes || isCancelled()) return null;
+            putRgbaToCanvas(ctxA, prngRes.rgba, width, height);
+            const badgeA = document.getElementById('badge-algo-a-time');
+            if (badgeA) badgeA.innerText = `${prngRes.wallTimeMs.toFixed(1)} мс (${lowSpp} SPP)`;
+
+            qmcRes = await runPtPass(lowSpp, { useQmc: true, useMis: true }, 'QMC + MIS', 25, 18);
+            if (!qmcRes || isCancelled()) return null;
+
+            gtRes = await runPtPass(refSpp, { useQmc: true, useMis: true }, `Ground Truth`, 48, 42);
+            if (!gtRes || isCancelled()) return null;
+            putRgbaToCanvas(ctxDiff, gtRes.rgba, width, height);
+            const badgeC = document.getElementById('badge-diff-energy');
+            if (badgeC) badgeC.innerText = `${gtRes.wallTimeMs.toFixed(1)} мс (${refSpp} SPP)`;
+        } finally {
+            pool.terminate();
+            if (activePool === pool) activePool = null;
+        }
+
+        setProgress(92, 'Расчёт G-Buffer и фильтрация À-Trous Wavelet...');
+        const diag = new Module.SceneDiagnostics(width, height);
+        if (window.TextureManager) window.TextureManager.syncTracer(diag);
+
+        const { spheresVector, meshesVector, lightsVector } = buildSceneVectors(scene);
+        let gbufferMs = 0;
+        let denoiseMs = 0;
+        let denoisedRgba = null;
+        try {
+            gbufferMs = diag.computeGBuffer(scene.fov, spheresVector, meshesVector, lightsVector);
+            denoiseMs = diag.denoiseLinear(qmcRes.linearAccum, lowSpp, 3, 0.35, 0.25, 0.50);
+            const ptr = diag.getDenoisedBufferPointer();
+            denoisedRgba = new Uint8ClampedArray(Module.HEAPU8.subarray(ptr, ptr + width * height * 4));
+        } finally {
+            spheresVector.delete();
+            meshesVector.delete();
+            lightsVector.delete();
+            diag.delete();
+        }
+
+        putRgbaToCanvas(ctxB, denoisedRgba, width, height);
+        const qmcTotalWithDenoiseMs = qmcRes.wallTimeMs + gbufferMs + denoiseMs;
+        const badgeB = document.getElementById('badge-algo-b-time');
+        if (badgeB) badgeB.innerText = `${qmcTotalWithDenoiseMs.toFixed(1)} мс (+${(gbufferMs + denoiseMs).toFixed(1)} мс фильтр)`;
+
+        const cmpPrng = computeImageDiff(gtRes.rgba, prngRes.rgba, width, height);
+        const cmpQmc = computeImageDiff(gtRes.rgba, qmcRes.rgba, width, height);
+        const cmpDenoised = computeImageDiff(gtRes.rgba, denoisedRgba, width, height);
+
+        const qmcGainDb = cmpQmc.psnr - cmpPrng.psnr;
+        const totalGainDb = cmpDenoised.psnr - cmpPrng.psnr;
+        const speedupVsGt = gtRes.wallTimeMs / Math.max(0.01, qmcTotalWithDenoiseMs);
+
+        document.getElementById('kpi-slowdown-title').innerText = 'Прирост качества (PSNR)';
+        document.getElementById('kpi-slowdown').innerText = `${totalGainDb >= 0 ? '+' : ''}${totalGainDb.toFixed(2)} дБ`;
+        document.getElementById('kpi-slowdown-sub').innerText = `PRNG ${cmpPrng.psnr.toFixed(1)} → QMC+MIS ${cmpQmc.psnr.toFixed(1)} → À-Trous ${cmpDenoised.psnr.toFixed(1)} дБ`;
+
+        document.getElementById('kpi-throughput').innerText = `${speedupVsGt.toFixed(1)}× быстрее`;
+        document.getElementById('kpi-throughput-sub').innerText = `${lowSpp} SPP + À-Trous (${qmcTotalWithDenoiseMs.toFixed(0)} мс) vs GT ${refSpp} SPP (${gtRes.wallTimeMs.toFixed(0)} мс)`;
+
+        document.getElementById('kpi-ray-cost').innerText = `${(gbufferMs + denoiseMs).toFixed(1)} мс`;
+        document.getElementById('kpi-ray-cost-sub').innerText = `G-Buffer (${gbufferMs.toFixed(1)} мс) + À-Trous 3 итер. (${denoiseMs.toFixed(1)} мс)`;
+
+        document.getElementById('kpi-quality-title').innerText = 'RMSE vs Ground Truth';
+        document.getElementById('kpi-quality').innerText = `${cmpDenoised.rmse.toFixed(4)}`;
+        document.getElementById('kpi-quality-sub').innerText = `Снижение шума: ${cmpPrng.rmse.toFixed(4)} → ${cmpDenoised.rmse.toFixed(4)} (−${Math.max(0, (1 - cmpDenoised.rmse / Math.max(1e-6, cmpPrng.rmse)) * 100).toFixed(1)}%)`;
+
+        const thead = document.getElementById('metrics-table-head');
+        const tbody = document.getElementById('metrics-table-body');
+        if (thead) {
+            thead.innerHTML = `
+                <tr class="ui-divider-b text-[var(--text-muted)] uppercase text-[10px] font-bold">
+                    <th class="py-2 px-3">Конфигурация Path Tracing</th>
+                    <th class="py-2 px-3 text-amber-500">SPP</th>
+                    <th class="py-2 px-3 text-blue-500">Время (мс)</th>
+                    <th class="py-2 px-3 text-emerald-500">PSNR к GT (дБ)</th>
+                    <th class="py-2 px-3 text-violet-500">RMSE к GT</th>
+                    <th class="py-2 px-3 text-cyan-500">Выигрыш</th>
+                </tr>
+            `;
+        }
+        if (tbody) {
+            tbody.innerHTML = `
+                <tr>
+                    <td class="py-2 px-3 font-sans font-semibold text-rose-500">Базовый PRNG (без QMC / MIS)</td>
+                    <td class="py-2 px-3">${lowSpp}</td>
+                    <td class="py-2 px-3">${prngRes.wallTimeMs.toFixed(2)}</td>
+                    <td class="py-2 px-3">${cmpPrng.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3">${cmpPrng.rmse.toFixed(5)}</td>
+                    <td class="py-2 px-3 text-[var(--text-muted)]">База</td>
+                </tr>
+                <tr>
+                    <td class="py-2 px-3 font-sans font-semibold text-amber-500">QMC (Halton) + MIS (NEE+BSDF)</td>
+                    <td class="py-2 px-3">${lowSpp}</td>
+                    <td class="py-2 px-3">${qmcRes.wallTimeMs.toFixed(2)}</td>
+                    <td class="py-2 px-3 font-bold">${cmpQmc.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3">${cmpQmc.rmse.toFixed(5)}</td>
+                    <td class="py-2 px-3 text-amber-500 font-bold">${qmcGainDb >= 0 ? '+' : ''}${qmcGainDb.toFixed(2)} дБ</td>
+                </tr>
+                <tr>
+                    <td class="py-2 px-3 font-sans font-semibold text-emerald-500">QMC + MIS + À-Trous Денойзер</td>
+                    <td class="py-2 px-3">${lowSpp}</td>
+                    <td class="py-2 px-3 font-bold">${qmcTotalWithDenoiseMs.toFixed(2)}</td>
+                    <td class="py-2 px-3 text-emerald-500 font-bold">${cmpDenoised.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3 text-emerald-500 font-bold">${cmpDenoised.rmse.toFixed(5)}</td>
+                    <td class="py-2 px-3 text-emerald-500 font-bold">${totalGainDb >= 0 ? '+' : ''}${totalGainDb.toFixed(2)} дБ · ${speedupVsGt.toFixed(1)}× к GT</td>
+                </tr>
+                <tr>
+                    <td class="py-2 px-3 font-sans font-semibold text-blue-500">Эталон Ground Truth (QMC + MIS)</td>
+                    <td class="py-2 px-3">${refSpp}</td>
+                    <td class="py-2 px-3">${gtRes.wallTimeMs.toFixed(2)}</td>
+                    <td class="py-2 px-3 text-blue-500">∞ (Эталон)</td>
+                    <td class="py-2 px-3">0.00000</td>
+                    <td class="py-2 px-3 text-[var(--text-muted)]">1.0×</td>
+                </tr>
+            `;
+        }
+
+        const convTitle = document.getElementById('chart-conv-title');
+        const convSub = document.getElementById('chart-conv-subtitle');
+        if (convTitle) convTitle.innerText = 'Время рендера: Low SPP + Денойзер vs Ground Truth';
+        if (convSub) convSub.innerText = `${lowSpp} SPP vs ${refSpp} SPP (${maxThreads}T ${engineMode.toUpperCase()})`;
+
+        lastPerfData = {
+            mode: 'denoise_qmc',
+            lowSpp,
+            gtSpp: refSpp,
+            maxThreads,
+            engineMode,
+            prngRes,
+            qmcRes,
+            gtRes,
+            gbufferMs,
+            denoiseMs,
+            qmcTotalWithDenoiseMs,
+            cmpPrng,
+            cmpQmc,
+            cmpDenoised,
+            totalGainDb,
+            speedupVsGt
+        };
+
+        drawDenoiseQmcCharts(lastPerfData);
+        setProgress(100, `Сравнение завершено: +${totalGainDb.toFixed(2)} дБ при ${speedupVsGt.toFixed(1)}× ускорении`);
+        return lastPerfData;
+    }
+
     function redrawLastCharts() {
         if (!lastPerfData) return;
         if (lastPerfData.mode === 'scaling') drawScalingCharts(lastPerfData.rows);
         else if (lastPerfData.mode === 'simd_compare') drawSimdCharts(lastPerfData.scalarRes, lastPerfData.simdRes);
+        else if (lastPerfData.mode === 'denoise_qmc') drawDenoiseQmcCharts(lastPerfData);
     }
 
     function exportLastCsv(sceneName, width, height) {
@@ -637,6 +954,20 @@ window.BenchPerf = (() => {
                 `Ускорение SIMD;${speedup.toFixed(3)}x;PSNR (дБ);${Number.isFinite(cmp.psnr) ? cmp.psnr.toFixed(2) : 'INF'};RMSE;${cmp.rmse.toFixed(6)}`
             ];
             filename = `benchmark_simd_${lastPerfData.algoKey}_${width}x${height}.csv`;
+        } else if (lastPerfData.mode === 'denoise_qmc') {
+            const d = lastPerfData;
+            lines = [
+                `Режим;Денойзер À-Trous и QMC/MIS;Сцена;${sceneName};Разрешение;${width}x${height};Потоки;${d.maxThreads};Сборка;${d.engineMode}`,
+                '',
+                'Конфигурация;SPP;Время (мс);PSNR к GT (дБ);RMSE к GT',
+                `PRNG (без QMC/MIS);${d.lowSpp};${d.prngRes.wallTimeMs.toFixed(2)};${d.cmpPrng.psnr.toFixed(2)};${d.cmpPrng.rmse.toFixed(5)}`,
+                `QMC + MIS;${d.lowSpp};${d.qmcRes.wallTimeMs.toFixed(2)};${d.cmpQmc.psnr.toFixed(2)};${d.cmpQmc.rmse.toFixed(5)}`,
+                `QMC + MIS + À-Trous;${d.lowSpp};${d.qmcTotalWithDenoiseMs.toFixed(2)};${d.cmpDenoised.psnr.toFixed(2)};${d.cmpDenoised.rmse.toFixed(5)}`,
+                `Ground Truth;${d.gtSpp};${d.gtRes.wallTimeMs.toFixed(2)};INF;0.00000`,
+                '',
+                `G-Buffer (мс);${d.gbufferMs.toFixed(2)};À-Trous (мс);${d.denoiseMs.toFixed(2)};Прирост PSNR (дБ);${d.totalGainDb.toFixed(2)};Ускорение к GT;${d.speedupVsGt.toFixed(2)}x`
+            ];
+            filename = `benchmark_denoise_qmc_${width}x${height}.csv`;
         } else {
             return false;
         }
@@ -655,6 +986,7 @@ window.BenchPerf = (() => {
     return {
         runThreadScalingSweep,
         runSimdComparisonSweep,
+        runDenoiseQmcBenchmark,
         cancelActivePool,
         redrawLastCharts,
         exportLastCsv

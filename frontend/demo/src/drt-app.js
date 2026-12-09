@@ -3,6 +3,7 @@ let cppPreviewDistributionTracer = null;
 let drtWorkerPool = null;
 let drtWorkerReady = false;
 let drtCameraController = null;
+let drtDiag = null;
 
 const drtCanvas = document.getElementById('test-canvas');
 const drtCtx = drtCanvas.getContext('2d');
@@ -54,6 +55,7 @@ function syncDrtTracersWithTextures() {
     if (!window.TextureManager) return;
     if (cppDistributionTracer) window.TextureManager.syncTracer(cppDistributionTracer);
     if (cppPreviewDistributionTracer) window.TextureManager.syncTracer(cppPreviewDistributionTracer);
+    if (drtDiag) drtDiag.syncTextures();
 }
 
 function syncDrtTracersEnvParamsOnly() {
@@ -174,17 +176,29 @@ function executeDrtInteractivePreview() {
     if (!cppDistributionTracer) return;
     stopDrtProgressiveRender();
 
-    const preview = ensureDrtPreviewResources(drtCurrentPreviewScale);
     const fovValue = parseFloat(drtFovInput.value);
     drtFovLabel.innerText = fovValue.toFixed(2);
     if (drtBgColorLabel) drtBgColorLabel.innerText = drtBgColorInput.value;
 
+    const camera = drtCameraController ? drtCameraController.getCamera() : null;
+    drtDiag?.markSceneDirty();
+
+    if (drtDiag && drtDiag.getAovChannel() > 0) {
+        const aovRes = drtDiag.presentAovIfActive(fovValue, camera, buildDrtWasmSceneVectors);
+        if (aovRes) {
+            drtTimerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const preview = ensureDrtPreviewResources(drtCurrentPreviewScale);
     const backgroundColor = drtHexToVec3f(drtBgColorInput.value);
     const { spheresVector, meshesVector, lightsVector } = buildDrtWasmSceneVectors();
     const previewStep = Math.min(drtCurrentStepIndex, 1);
 
     const t0 = performance.now();
     drtCameraController?.applyToTracer(preview.tracer);
+    drtDiag?.applySamplingToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     preview.tracer.setCameraLens(drtAperture, drtFocalDistance);
@@ -227,11 +241,23 @@ function startDrtProgressiveRender() {
 
     const effectiveGoalSpp = desiredSpp;
     const backgroundColor = drtHexToVec3f(drtBgColorInput.value);
+    const camera = drtCameraController ? drtCameraController.getCamera() : null;
+    drtDiag?.markSceneDirty();
+
+    if (drtDiag && drtDiag.getAovChannel() > 0) {
+        const aovRes = drtDiag.presentAovIfActive(fovValue, camera, buildDrtWasmSceneVectors);
+        if (aovRes) {
+            if (drtSppProgressBar) drtSppProgressBar.style.width = '100%';
+            drtTimerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const samplingConfig = drtDiag ? drtDiag.getSamplingConfig() : { useQmc: true };
 
     if (drtWorkerReady && drtWorkerPool && window.RenderWorkerPool) {
         const sceneData = window.RenderWorkerPool.serializeSceneObjects(drtSceneObjects);
         const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(drtSceneObjects);
-        const camera = drtCameraController ? drtCameraController.getCamera() : null;
 
         drtWorkerPool.renderTiledFrame({
             algo: 'drt',
@@ -246,19 +272,31 @@ function startDrtProgressiveRender() {
             fov: fovValue,
             bgColor: backgroundColor,
             stepIndex: drtCurrentStepIndex,
+            samplingConfig,
             seed: 42,
             drtLens: { aperture: drtAperture, focalDistance: drtFocalDistance },
             onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
                 if (jobId !== drtActiveJobId) return;
                 window.RenderWorkerPool.blitTileToContext(drtCtx, drtFullImgData, rgbaOut, DRT_WIDTH, x0, y0, x1, y1);
             },
-            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs, linearAccum }) => {
                 if (jobId !== drtActiveJobId) return;
                 window.lastDrtMetrics = metrics;
+                const isFinal = completedSpp >= goal;
+                const post = drtDiag?.cacheAndPostProcess({
+                    rgba: drtFullImgData.data,
+                    linearAccum,
+                    spp: completedSpp,
+                    fov: fovValue,
+                    camera,
+                    buildVectorsFn: buildDrtWasmSceneVectors,
+                    applyDenoise: isFinal
+                });
                 const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
                 if (drtSppProgressBar) drtSppProgressBar.style.width = `${pct}%`;
                 const cfg = drtWorkerPool.getConfig();
-                drtTimerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
+                drtTimerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
             }
         }).catch((err) => {
             console.warn('DRT WorkerPool fallback to main thread:', err);
@@ -269,6 +307,7 @@ function startDrtProgressiveRender() {
     }
 
     drtCameraController?.applyToTracer(cppDistributionTracer);
+    drtDiag?.applySamplingToTracer(cppDistributionTracer);
     cppDistributionTracer.reset();
     cppDistributionTracer.setSeed(42);
     cppDistributionTracer.setCameraLens(drtAperture, drtFocalDistance);
@@ -332,6 +371,14 @@ function startDrtProgressiveRender() {
         } else {
             drtProgressiveRafId = null;
             freeDrtActiveJobVectors();
+            drtDiag?.cacheAndPostProcess({
+                rgba: drtFullImgData.data,
+                spp: updatedSpp,
+                fov: fovValue,
+                camera,
+                buildVectorsFn: buildDrtWasmSceneVectors,
+                applyDenoise: true
+            });
         }
     }
 
@@ -347,9 +394,11 @@ drtScenePresetSelect?.addEventListener('change', (e) => {
     clearDrtWasmSphereCache();
     drtSceneObjects = cloneDrtSceneObjects(preset.objects);
     drtSelectedObjectId = null;
+    drtCameraController?.setDefaultFov(preset.fov, true);
     drtCameraController?.reset(false);
 
     drtFovInput.value = preset.fov.toFixed(2);
+    if (drtFovLabel) drtFovLabel.innerText = preset.fov.toFixed(2);
     drtBgColorInput.value = preset.bgColor;
 
     drtAperture = preset.aperture !== undefined ? preset.aperture : 0.18;
@@ -646,6 +695,39 @@ window.Module = {
         try {
             cppDistributionTracer = new Module.DistributionRayTracer(DRT_WIDTH, DRT_HEIGHT);
             ensureDrtPreviewResources(DRT_DEFAULT_PREVIEW_SCALE);
+
+            if (window.StudioDiagnostics && !drtDiag) {
+                drtDiag = window.StudioDiagnostics.createController({
+                    width: DRT_WIDTH,
+                    height: DRT_HEIGHT,
+                    canvas: drtCanvas,
+                    ctx: drtCtx,
+                    aovSelect: document.getElementById('param-aov-mode'),
+                    denoiseCheckbox: document.getElementById('param-denoise-toggle'),
+                    qmcCheckbox: document.getElementById('param-qmc-toggle'),
+                    statusBadge: document.getElementById('diag-status-badge'),
+                    onAovChange: (channel) => {
+                        const fovVal = parseFloat(drtFovInput.value);
+                        const cam = drtCameraController ? drtCameraController.getCamera() : null;
+                        if (channel > 0) {
+                            stopDrtProgressiveRender();
+                            drtDiag.presentAovIfActive(fovVal, cam, buildDrtWasmSceneVectors);
+                        } else {
+                            const restored = drtDiag.refreshDisplayFromCache(fovVal, cam, buildDrtWasmSceneVectors);
+                            if (!restored) triggerDrtRender();
+                        }
+                    },
+                    onDenoiseChange: () => {
+                        const fovVal = parseFloat(drtFovInput.value);
+                        const cam = drtCameraController ? drtCameraController.getCamera() : null;
+                        const updated = drtDiag.refreshDisplayFromCache(fovVal, cam, buildDrtWasmSceneVectors);
+                        if (!updated) triggerDrtRender();
+                    },
+                    onSamplingChange: () => triggerDrtRender()
+                });
+                drtDiag.initWasm(Module);
+            }
+
             syncDrtTracersWithTextures();
 
             if (window.DemoCameraController && !drtCameraController) {
@@ -653,9 +735,30 @@ window.Module = {
                     canvas: drtCanvas,
                     defaultPosition: { x: 0, y: 0, z: 0 },
                     defaultTarget: { x: 0, y: 0, z: -12 },
+                    fovInput: drtFovInput,
+                    fovLabel: drtFovLabel,
                     enableClickFocus: true,
                     onCameraChange: ({ interactive }) => triggerDrtRender({ interactive }),
-                    onClickFocus: handleDrtClickFocus
+                    onFovChange: (_fov, interactive) => triggerDrtRender({ interactive }),
+                    onClickFocus: handleDrtClickFocus,
+                    onPickObject: ({ normX, normY }) => {
+                        if (!drtDiag) return null;
+                        const fovVal = parseFloat(drtFovInput.value);
+                        const cam = drtCameraController.getCamera();
+                        const picked = drtDiag.pickObject(normX, normY, fovVal, cam, drtSceneObjects, buildDrtWasmSceneVectors);
+                        if (picked && picked.obj) {
+                            if (drtSelectedObjectId !== picked.obj.id) {
+                                drtSelectedObjectId = picked.obj.id;
+                                renderDrtOutliner();
+                                renderDrtInspector();
+                            }
+                            return picked;
+                        }
+                        return null;
+                    },
+                    onDragObject: ({ interactive }) => {
+                        triggerDrtRender({ interactive });
+                    }
                 });
             }
 

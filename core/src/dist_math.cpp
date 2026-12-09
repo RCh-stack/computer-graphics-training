@@ -237,17 +237,28 @@ namespace DistributionRayTracing
                 if (ndotl > 0.f)
                 {
                     const Vec3f light_rad = srgb_to_linear(lights[i].color) * lights[i].depth;
-                    const Vec3f diff_term = cwise_mul(linear_diffuse, light_rad) * (ndotl * material.albedo[0]);
-
-                    Vec3f spec_term(0.f, 0.f, 0.f);
-                    const float spec_cos = std::max(0.f, -reflect_vec(-light_dir, N) * view_dir);
-                    if (spec_cos > 0.f && material.albedo[1] > 1e-4f)
+                    const float metallic = std::max(0.0f, std::min(1.0f, material.metallic));
+                    if (metallic > 0.01f || (material.albedo[2] > 0.1f && material.roughness < 0.85f))
                     {
-                        const float spec_factor = std::pow(spec_cos, material.specular_exponent) * material.albedo[1];
-                        spec_term = light_rad * spec_factor;
+                        const Vec3f V = (-view_dir).normalize();
+                        const float specW = std::max(metallic, std::min(1.0f, material.albedo[1] + material.albedo[2] * 0.5f));
+                        const Vec3f brdf_pi = QmcPbr::eval_cook_torrance_brdf(
+                            N, V, light_dir, linear_diffuse, material.roughness, metallic, specW
+                        ) * PI;
+                        total_direct = total_direct + cwise_mul(brdf_pi, light_rad) * ndotl;
                     }
-
-                    total_direct = total_direct + diff_term + spec_term;
+                    else
+                    {
+                        const Vec3f diff_term = cwise_mul(linear_diffuse, light_rad) * (ndotl * material.albedo[0]);
+                        Vec3f spec_term(0.f, 0.f, 0.f);
+                        const float spec_cos = std::max(0.f, -reflect_vec(-light_dir, N) * view_dir);
+                        if (spec_cos > 0.f && material.albedo[1] > 1e-4f)
+                        {
+                            const float spec_factor = std::pow(spec_cos, material.specular_exponent) * material.albedo[1];
+                            spec_term = light_rad * spec_factor;
+                        }
+                        total_direct = total_direct + diff_term + spec_term;
+                    }
                 }
             }
 
@@ -327,20 +338,34 @@ namespace DistributionRayTracing
         const Vec3f linear_emission = srgb_to_linear(material.emission);
 
         Vec3f reflect_color(0.f, 0.f, 0.f);
-        if (material.albedo[2] > 1e-4f)
+        const float metallic = std::max(0.0f, std::min(1.0f, material.metallic));
+        const float refl_weight = std::max(material.albedo[2], metallic * 0.92f);
+        if (refl_weight > 1e-4f)
         {
             metrics.secondaryRays++;
-            Vec3f reflect_dir = reflect_vec(dir, N).normalize();
-            if (enable_glossy && material.roughness > 1e-3f)
+            Vec3f H = N;
+            if (enable_glossy && material.roughness > 0.02f)
             {
-                const float spread = material.roughness * material.roughness * 0.65f;
-                reflect_dir = perturb_glossy_direction(reflect_dir, N, spread, true, rng);
+                const float alpha = QmcPbr::ggx_alpha(material.roughness);
+                H = QmcPbr::sample_ggx_half_vector(N, alpha, rng.nextFloat(), rng.nextFloat());
+            }
+            Vec3f reflect_dir = reflect_vec(dir, H).normalize();
+            if ((reflect_dir * N) <= 1e-5f) {
+                reflect_dir = reflect_vec(dir, N).normalize();
             }
             const Vec3f reflect_orig = (reflect_dir * N < 0.f) ? (point - N * 1e-3f) : (point + N * 1e-3f);
-            reflect_color = trace_distribution_ray(
+            Vec3f raw_refl = trace_distribution_ray(
                 reflect_orig, reflect_dir, backg, spheres, meshes, lights,
                 depth + 1, current_step, rng, metrics, envMap, textures
             );
+            if (metallic > 0.01f) {
+                const Vec3f V = (-dir).normalize();
+                const Vec3f F0 = QmcPbr::compute_f0(linear_diffuse, metallic, std::max(1.2f, material.refractive_index));
+                const Vec3f F = QmcPbr::fresnel_schlick_vec3(std::max(0.0f, V * H), F0);
+                reflect_color = cwise_mul(raw_refl, F);
+            } else {
+                reflect_color = raw_refl * refl_weight;
+            }
         }
 
         Vec3f refract_color(0.f, 0.f, 0.f);
@@ -387,7 +412,7 @@ namespace DistributionRayTracing
 
         return linear_emission
              + direct_color
-             + reflect_color * material.albedo[2]
+             + reflect_color
              + refract_color * material.albedo[3];
     }
 }

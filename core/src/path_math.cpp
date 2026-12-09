@@ -42,15 +42,6 @@ namespace PathTracing
             return r0 + (1.f - r0) * (one_minus2 * one_minus2 * one_minus);
         }
 
-        inline void build_onb(const Vec3f &N, Vec3f &tangent, Vec3f &bitangent)
-        {
-            float sign = std::copysign(1.0f, N.z);
-            const float a = -1.0f / (sign + N.z);
-            const float b = N.x * N.y * a;
-            tangent = Vec3f(1.0f + sign * N.x * N.x * a, sign * b, -sign * N.x);
-            bitangent = Vec3f(b, sign + N.y * N.y * a, -N.y);
-        }
-
         inline Vec3f sample_cosine_hemisphere(const Vec3f &N, RngState &rng)
         {
             float r1 = rng.nextFloat();
@@ -63,7 +54,7 @@ namespace PathTracing
             float z = std::sqrt(std::max(0.0f, 1.0f - r2));
 
             Vec3f T, B;
-            build_onb(N, T, B);
+            QmcPbr::build_onb(N, T, B);
             return (T * x + B * y + N * z).normalize();
         }
 
@@ -73,6 +64,16 @@ namespace PathTracing
             float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
             float phi = 2.0f * PI * rng.nextFloat();
             return Vec3f(r * std::cos(phi), r * std::sin(phi), z);
+        }
+
+        inline float light_sphere_solid_angle_pdf(const Vec3f &origin, const Light &light)
+        {
+            const float r = std::max(0.05f, light.radius);
+            const float dist2 = norm2(light.stand - origin);
+            const float sinThetaMax2 = std::min(0.9999f, (r * r) / std::max(dist2, r * r + 1e-4f));
+            const float cosThetaMax = std::sqrt(std::max(0.0f, 1.0f - sinThetaMax2));
+            const float solidAngle = std::max(1e-5f, 2.0f * PI * (1.0f - cosThetaMax));
+            return 1.0f / solidAngle;
         }
 
         bool ray_sphere_hit(const Vec3f &orig, const Vec3f &dir, const Vec3f center, float radius, float &t0)
@@ -123,6 +124,7 @@ namespace PathTracing
         struct HitRecord {
             bool hit = false;
             bool isLight = false;
+            int lightIndex = -1;
             float dist = std::numeric_limits<float>::max();
             float u = 0.f;
             float v = 0.f;
@@ -172,6 +174,7 @@ namespace PathTracing
             {
                 rec.hit = true;
                 rec.isLight = true;
+                rec.lightIndex = closest_light;
                 rec.point = orig + dir * rec.dist;
                 rec.normal = (rec.point - lights[closest_light].stand).normalize();
                 rec.lightEmission = srgb_to_linear(lights[closest_light].color) * lights[closest_light].depth;
@@ -195,6 +198,7 @@ namespace PathTracing
                 {
                     rec.hit = true;
                     rec.isLight = false;
+                    rec.lightIndex = -1;
                     rec.dist = mesh_t;
                     rec.point = orig + dir * mesh_t;
                     rec.normal = mesh_N;
@@ -220,7 +224,11 @@ namespace PathTracing
         Vec3f estimate_direct_area_lights(
             const Vec3f &point,
             const Vec3f &N,
-            const Vec3f &linear_diffuse,
+            const Vec3f &V,
+            const Vec3f &linear_albedo,
+            const Material &mat,
+            float specProb,
+            bool useMis,
             const std::vector<Sphere> &spheres,
             const std::vector<Mesh> &meshes,
             const std::vector<Light> &lights,
@@ -228,6 +236,9 @@ namespace PathTracing
             RenderMetrics &metrics)
         {
             Vec3f direct(0.f, 0.f, 0.f);
+            const float alpha = QmcPbr::ggx_alpha(mat.roughness);
+            const float metallic = std::max(0.0f, std::min(1.0f, mat.metallic));
+            const float specWeight = std::max(metallic, std::min(1.0f, mat.albedo[2]));
 
             for (size_t i = 0; i < lights.size(); i++)
             {
@@ -244,7 +255,7 @@ namespace PathTracing
                 float dist = std::sqrt(dist2);
                 Vec3f light_dir = to_light * (1.0f / dist);
                 float ndotl = light_dir * N;
-                if (ndotl <= 0.f) continue;
+                if (ndotl <= 1e-5f) continue;
 
                 float shadow_max_dist = std::max(1e-3f, dist - 1e-3f);
                 Vec3f shadow_orig = point + N * 1e-3f;
@@ -253,7 +264,32 @@ namespace PathTracing
                 if (!scene_occluded(shadow_orig, light_dir, shadow_max_dist, spheres, meshes, metrics))
                 {
                     Vec3f light_rad = srgb_to_linear(lights[i].color) * lights[i].depth;
-                    direct = direct + cwise_mul(linear_diffuse, light_rad) * ndotl;
+
+                    // Cook-Torrance GGX + Lambertian diffuse contribution
+                    Vec3f brdf_pi;
+                    if (metallic > 1e-3f || specWeight > 0.05f) {
+                        brdf_pi = QmcPbr::eval_cook_torrance_brdf(N, V, light_dir, linear_albedo, mat.roughness, metallic, specWeight) * PI;
+                    } else {
+                        brdf_pi = linear_albedo;
+                    }
+
+                    float misWeight = 1.0f;
+                    if (useMis && lights[i].radius > 1e-4f) {
+                        const float pdfLight = light_sphere_solid_angle_pdf(point, lights[i]);
+                        const float pdfDiff = ndotl * QmcPbr::INV_PI;
+                        float pdfSpec = 0.0f;
+                        if (specProb > 1e-4f) {
+                            Vec3f H = V + light_dir;
+                            if (norm2(H) > 1e-10f) {
+                                H.normalize();
+                                pdfSpec = QmcPbr::ggx_reflection_pdf(std::max(0.f, N * H), std::max(0.f, V * H), alpha);
+                            }
+                        }
+                        const float pdfBsdf = (1.0f - specProb) * pdfDiff + specProb * pdfSpec;
+                        misWeight = QmcPbr::power_heuristic(pdfLight, pdfBsdf);
+                    }
+
+                    direct = direct + cwise_mul(brdf_pi, light_rad) * (ndotl * misWeight);
                 }
             }
 
@@ -283,7 +319,8 @@ namespace PathTracing
         RngState &rng,
         RenderMetrics &metrics,
         const EnvironmentMap &envMap,
-        const std::vector<TextureBuffer> &textures)
+        const std::vector<TextureBuffer> &textures,
+        bool useMis)
     {
         const PathTraceStep step = static_cast<PathTraceStep>(current_step);
         const Vec3f linear_bg = srgb_to_linear(backg);
@@ -297,6 +334,8 @@ namespace PathTracing
         Vec3f radiance(0.f, 0.f, 0.f);
         Vec3f throughput(1.f, 1.f, 1.f);
         bool last_bounce_specular = true;
+        float prev_bsdf_pdf = 1.0f;
+        Vec3f prev_hit_point = orig;
 
         for (int bounce = 0; bounce <= max_bounces; bounce++)
         {
@@ -320,6 +359,12 @@ namespace PathTracing
                 {
                     radiance = radiance + cwise_mul(throughput, rec.lightEmission);
                 }
+                else if (useMis && rec.lightIndex >= 0 && static_cast<size_t>(rec.lightIndex) < lights.size())
+                {
+                    const float pdfLight = light_sphere_solid_angle_pdf(prev_hit_point, lights[rec.lightIndex]);
+                    const float wBsdf = QmcPbr::power_heuristic(prev_bsdf_pdf, pdfLight);
+                    radiance = radiance + cwise_mul(throughput, rec.lightEmission) * wBsdf;
+                }
                 break;
             }
 
@@ -339,15 +384,34 @@ namespace PathTracing
                 radiance = radiance + cwise_mul(throughput, linear_emission);
             }
 
-            const float w_diff = std::max(0.f, mat.albedo[0]);
-            const float w_spec = std::max(0.f, mat.albedo[2]);
-            const float w_refr = std::max(0.f, mat.albedo[3]);
+            const Vec3f V = (-ray_dir).normalize();
+            const float metallic = std::max(0.0f, std::min(1.0f, mat.metallic));
+            const float w_diff = std::max(0.f, mat.albedo[0]) * (1.0f - metallic * 0.92f);
+            const float w_spec = std::max(std::max(0.f, mat.albedo[2]), metallic);
+            const float w_refr = std::max(0.f, mat.albedo[3]) * (1.0f - metallic);
             const float w_sum = w_diff + w_spec + w_refr;
 
             float p_refr = w_sum > 1e-5f ? (w_refr / w_sum) : 0.f;
             float p_spec = w_sum > 1e-5f ? (w_spec / w_sum) : 0.f;
 
+            // Direct illumination with NEE + optional MIS on non-transmissive surfaces
+            if (p_refr < 0.85f && (w_diff > 1e-4f || (w_spec > 1e-4f && mat.roughness > 0.04f)))
+            {
+                const float nonRefrNorm = std::max(1e-5f, 1.0f - p_refr);
+                const float specRatio = p_spec / nonRefrNorm;
+                Vec3f direct_light = estimate_direct_area_lights(
+                    rec.point, rec.normal, V, linear_albedo, mat, specRatio,
+                    useMis && (step >= PathTraceStep::ONE_BOUNCE_GI),
+                    spheres, meshes, lights, rng, metrics
+                );
+                radiance = radiance + cwise_mul(throughput, direct_light);
+            }
+
+            if (bounce >= max_bounces)
+                break;
+
             float event_rnd = rng.nextFloat();
+            prev_hit_point = rec.point;
 
             if (event_rnd < p_refr)
             {
@@ -374,12 +438,14 @@ namespace PathTracing
 
                 if (mat.roughness > 1e-3f)
                 {
-                    float blur = mat.roughness * mat.roughness * 0.35f;
-                    next_dir = (next_dir + sample_unit_sphere(rng) * blur).normalize();
+                    const float alpha = QmcPbr::ggx_alpha(mat.roughness);
+                    Vec3f H = QmcPbr::sample_ggx_half_vector(next_dir, alpha * 0.6f, rng.nextFloat(), rng.nextFloat());
+                    next_dir = H.normalize();
                 }
 
                 ray_dir = next_dir;
                 last_bounce_specular = true;
+                prev_bsdf_pdf = 1e6f;
 
                 Vec3f tint(
                     0.85f + 0.15f * linear_albedo.x,
@@ -390,40 +456,64 @@ namespace PathTracing
             }
             else if (event_rnd < p_refr + p_spec)
             {
-                Vec3f refl_dir = reflect_vec(ray_dir, rec.normal).normalize();
-                if (mat.roughness > 1e-3f)
-                {
-                    float fuzzy = mat.roughness * mat.roughness;
-                    Vec3f jittered = (refl_dir + sample_unit_sphere(rng) * fuzzy).normalize();
-                    if ((jittered * rec.normal) > 0.f)
-                        refl_dir = jittered;
+                // Physical Microfacet Cook-Torrance GGX importance-sampled reflection
+                const float alpha = QmcPbr::ggx_alpha(mat.roughness);
+                const bool isIdealMirror = (mat.roughness <= 0.025f);
+
+                Vec3f H = rec.normal;
+                if (!isIdealMirror) {
+                    H = QmcPbr::sample_ggx_half_vector(rec.normal, alpha, rng.nextFloat(), rng.nextFloat());
+                }
+
+                Vec3f refl_dir = reflect_vec(ray_dir, H).normalize();
+                if ((refl_dir * rec.normal) <= 1e-5f) {
+                    refl_dir = reflect_vec(ray_dir, rec.normal).normalize();
+                    H = rec.normal;
+                }
+
+                const float ndotv = std::max(1e-4f, rec.normal * V);
+                const float ndotl = std::max(1e-4f, rec.normal * refl_dir);
+                const float ndoth = std::max(1e-4f, rec.normal * H);
+                const float vdoth = std::max(1e-4f, V * H);
+
+                const Vec3f F0 = QmcPbr::compute_f0(linear_albedo, metallic, std::max(1.2f, mat.refractive_index));
+                const Vec3f F = QmcPbr::fresnel_schlick_vec3(vdoth, F0);
+                const float G = isIdealMirror ? 1.0f : QmcPbr::smith_g_ggx(ndotv, ndotl, alpha);
+
+                // Weight = F * G * (V.H) / ((N.V) * (N.H) * p_spec_norm)
+                float ggxWeight = isIdealMirror ? 1.0f : std::min(4.0f, (G * vdoth) / std::max(1e-4f, ndotv * ndoth));
+                Vec3f specThroughput(
+                    std::min(1.5f, F.x * ggxWeight),
+                    std::min(1.5f, F.y * ggxWeight),
+                    std::min(1.5f, F.z * ggxWeight)
+                );
+
+                // Keep mirrors bright even for dielectric mirror presets (metallic=0, roughness~0)
+                if (isIdealMirror && metallic < 0.05f) {
+                    specThroughput = Vec3f(
+                        0.75f + 0.25f * linear_albedo.x,
+                        0.75f + 0.25f * linear_albedo.y,
+                        0.75f + 0.25f * linear_albedo.z
+                    );
                 }
 
                 ray_orig = rec.point + rec.normal * 1e-3f;
                 ray_dir = refl_dir;
-                last_bounce_specular = (mat.roughness < 0.15f);
+                last_bounce_specular = isIdealMirror;
+                prev_bsdf_pdf = isIdealMirror
+                    ? 1e6f
+                    : std::max(1e-4f, p_spec * QmcPbr::ggx_reflection_pdf(ndoth, vdoth, alpha));
 
-                Vec3f spec_tint(
-                    0.7f + 0.3f * linear_albedo.x,
-                    0.7f + 0.3f * linear_albedo.y,
-                    0.7f + 0.3f * linear_albedo.z
-                );
-                throughput = cwise_mul(throughput, spec_tint);
+                throughput = cwise_mul(throughput, specThroughput);
             }
             else
             {
-                Vec3f direct_light = estimate_direct_area_lights(
-                    rec.point, rec.normal, linear_albedo, spheres, meshes, lights, rng, metrics
-                );
-                radiance = radiance + cwise_mul(throughput, direct_light);
-
-                if (bounce >= max_bounces)
-                    break;
-
                 ray_orig = rec.point + rec.normal * 1e-3f;
                 ray_dir = sample_cosine_hemisphere(rec.normal, rng);
+                const float ndotl = std::max(1e-4f, rec.normal * ray_dir);
                 throughput = cwise_mul(throughput, linear_albedo);
                 last_bounce_specular = false;
+                prev_bsdf_pdf = std::max(1e-4f, (1.0f - p_spec - p_refr) * ndotl * QmcPbr::INV_PI);
             }
 
             if (bounce >= 2 && step >= PathTraceStep::MULTI_BOUNCE_GI)

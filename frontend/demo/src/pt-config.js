@@ -37,14 +37,34 @@ const PT_MATERIAL_PRESETS = {
         specularExponent: 10.0,
         refractiveIndex: 1.0,
         roughness: 1.0,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     glossy: {
-        name: "Глянцевый (Rough Specular)",
+        name: "Глянцевый (GGX Диэлектрик)",
         albedo: { x: 0.35, y: 0.5, z: 0.65, w: 0.0 },
         specularExponent: 200.0,
         refractiveIndex: 1.0,
         roughness: 0.25,
+        metallic: 0.0,
+        emissionIntensity: 0.0
+    },
+    gold_metal: {
+        name: "Золото / Металл (GGX)",
+        albedo: { x: 0.05, y: 0.95, z: 0.95, w: 0.0 },
+        specularExponent: 800.0,
+        refractiveIndex: 1.0,
+        roughness: 0.18,
+        metallic: 1.0,
+        emissionIntensity: 0.0
+    },
+    brushed_metal: {
+        name: "Шлифованный металл (GGX)",
+        albedo: { x: 0.1, y: 0.9, z: 0.9, w: 0.0 },
+        specularExponent: 400.0,
+        refractiveIndex: 1.0,
+        roughness: 0.42,
+        metallic: 0.95,
         emissionIntensity: 0.0
     },
     mirror: {
@@ -53,6 +73,7 @@ const PT_MATERIAL_PRESETS = {
         specularExponent: 1425.0,
         refractiveIndex: 1.0,
         roughness: 0.0,
+        metallic: 1.0,
         emissionIntensity: 0.0
     },
     glass: {
@@ -61,6 +82,7 @@ const PT_MATERIAL_PRESETS = {
         specularExponent: 125.0,
         refractiveIndex: 1.5,
         roughness: 0.02,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     emissive: {
@@ -69,6 +91,7 @@ const PT_MATERIAL_PRESETS = {
         specularExponent: 10.0,
         refractiveIndex: 1.0,
         roughness: 1.0,
+        metallic: 0.0,
         emissionIntensity: 3.5
     }
 };

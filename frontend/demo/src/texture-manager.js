@@ -284,30 +284,35 @@ window.TextureManager = (() => {
         if (!tracer) return;
         const cache = getTracerCache(tracer);
 
-        if (envState.enabled && envState.pixels && envState.width > 0 && envState.height > 0) {
-            if (cache.envVersion !== envState.version) {
-                tracer.setEnvironmentMap(envState.width, envState.height, envState.pixels);
-                cache.envVersion = envState.version;
-            }
-            tracer.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
-        } else {
-            if (cache.envVersion > 0) {
+        const supportsEnv = typeof tracer.setEnvironmentMap === 'function' &&
+            typeof tracer.setEnvironmentParams === 'function';
+
+        if (supportsEnv) {
+            if (envState.enabled && envState.pixels && envState.width > 0 && envState.height > 0) {
+                if (cache.envVersion !== envState.version) {
+                    tracer.setEnvironmentMap(envState.width, envState.height, envState.pixels);
+                    cache.envVersion = envState.version;
+                }
+                tracer.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);
+            } else if (cache.envVersion > 0) {
                 tracer.setEnvironmentParams(false, envState.intensity, envState.rotationDeg);
-            } else {
+            } else if (typeof tracer.clearEnvironmentMap === 'function') {
                 tracer.clearEnvironmentMap();
             }
         }
 
-        textureSlots.forEach((tex, slotId) => {
-            if (tex && tex.pixels && cache.slotVersions.get(slotId) !== tex.version) {
-                tracer.uploadTexture(slotId, tex.width, tex.height, tex.pixels);
-                cache.slotVersions.set(slotId, tex.version);
-            }
-        });
+        if (typeof tracer.uploadTexture === 'function') {
+            textureSlots.forEach((tex, slotId) => {
+                if (tex && tex.pixels && cache.slotVersions.get(slotId) !== tex.version) {
+                    tracer.uploadTexture(slotId, tex.width, tex.height, tex.pixels);
+                    cache.slotVersions.set(slotId, tex.version);
+                }
+            });
+        }
     }
 
     function syncTracerEnvironmentParamsOnly(tracer) {
-        if (!tracer) return;
+        if (!tracer || typeof tracer.setEnvironmentParams !== 'function') return;
         const cache = getTracerCache(tracer);
         if (envState.enabled && cache.envVersion === envState.version && cache.envVersion > 0) {
             tracer.setEnvironmentParams(true, envState.intensity, envState.rotationDeg);

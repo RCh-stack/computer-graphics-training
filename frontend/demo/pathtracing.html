@@ -107,7 +107,39 @@
                             <span id="val-fov" class="text-amber-500 font-bold">1.20</span>
                         </div>
 
-                        <input type="range" id="param-fov" min="0.5" max="2.5" step="0.05" value="1.20" class="w-full accent-amber-500 cursor-pointer">
+                        <input type="range" id="param-fov" min="0.5" max="2.5" step="0.01" value="1.20" class="w-full accent-amber-500 cursor-pointer">
+                    </div>
+
+                    <div class="space-y-2 pt-2 ui-divider-t">
+                        <div class="text-[11px] font-bold text-[var(--text-muted)] uppercase tracking-wider">Диагностика и Сходимость</div>
+                        <div>
+                            <label class="text-[11px] font-mono text-[var(--text-muted)] block mb-1">Слой визуализации (AOV):</label>
+                            <select id="param-aov-mode" class="ui-select w-full px-2.5 py-1.5 text-xs font-semibold text-amber-500 cursor-pointer">
+                                <option value="0" selected>Beauty (Итоговый рендер)</option>
+                                <option value="1">BVH Heatmap (Тепловая карта)</option>
+                                <option value="2">Normal (Нормали G-Buffer)</option>
+                                <option value="3">Depth (Карта глубины Z)</option>
+                                <option value="4">Albedo (Базовый цвет)</option>
+                            </select>
+                        </div>
+
+                        <label class="ui-subcard p-2 flex items-center justify-between cursor-pointer text-xs">
+                            <span class="text-[var(--text-main)] font-semibold">Денойзер À-Trous</span>
+                            <input type="checkbox" id="param-denoise-toggle" class="accent-amber-500 w-4 h-4 cursor-pointer">
+                        </label>
+
+                        <div class="grid grid-cols-2 gap-1.5">
+                            <label class="ui-subcard px-2 py-1.5 flex items-center justify-between cursor-pointer text-[11px]" title="Quasi-Monte Carlo (последовательность Халтона)">
+                                <span class="font-mono text-[var(--text-main)]">QMC</span>
+                                <input type="checkbox" id="param-qmc-toggle" checked class="accent-amber-500 w-3.5 h-3.5 cursor-pointer">
+                            </label>
+                            <label class="ui-subcard px-2 py-1.5 flex items-center justify-between cursor-pointer text-[11px]" title="Multiple Importance Sampling (NEE + BSDF)">
+                                <span class="font-mono text-[var(--text-main)]">MIS</span>
+                                <input type="checkbox" id="param-mis-toggle" checked class="accent-amber-500 w-3.5 h-3.5 cursor-pointer">
+                            </label>
+                        </div>
+
+                        <div id="diag-status-badge" class="hidden text-[10px] font-mono px-2 py-1 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20"></div>
                     </div>
 
                     <div class="space-y-2.5 pt-2 ui-divider-t">
@@ -209,6 +241,7 @@
     <script src="src/mesh-library.js"></script>
     <script src="src/texture-manager.js"></script>
     <script src="src/camera-controller.js"></script>
+    <script src="src/studio-diagnostics.js"></script>
     <script src="src/worker-pool.js"></script>
     <script src="src/pt-config.js"></script>
     <script src="src/pt-state.js"></script>

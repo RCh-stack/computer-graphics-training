@@ -302,6 +302,9 @@ f 2 3 6
             emission,
             obj.roughness !== undefined ? Number(obj.roughness) : 1.0
         );
+        if (mat.metallic !== undefined) {
+            mat.metallic = obj.metallic !== undefined ? Number(obj.metallic) : 0.0;
+        }
         window.TextureManager?.applyMaterialTexture(mat, obj, colorToVec3Fn);
 
         const mesh = new Module.Mesh(mat);

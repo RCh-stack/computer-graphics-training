@@ -22,7 +22,7 @@ function getPtTextureSlotVersion(textureId) {
 function buildPtMaterialSignature(obj) {
     const a = obj.albedo || {};
     const texVer = getPtTextureSlotVersion(obj.textureId);
-    return `${a.x}|${a.y}|${a.z}|${a.w}|${obj.color}|${obj.specularExponent}|${obj.refractiveIndex}|${obj.roughness}|${obj.emissionIntensity}|${obj.textureType}|${obj.texScale}|${obj.textureId}|${obj.secondaryColor}|${texVer}`;
+    return `${a.x}|${a.y}|${a.z}|${a.w}|${obj.color}|${obj.specularExponent}|${obj.refractiveIndex}|${obj.roughness}|${obj.metallic}|${obj.emissionIntensity}|${obj.textureType}|${obj.texScale}|${obj.textureId}|${obj.secondaryColor}|${texVer}`;
 }
 
 function clearPtWasmMeshCache() {
@@ -92,6 +92,9 @@ function getCachedPtWasmSphere(obj) {
         emission,
         obj.roughness !== undefined ? Number(obj.roughness) : 1.0
     );
+    if (material.metallic !== undefined) {
+        material.metallic = obj.metallic !== undefined ? Number(obj.metallic) : 0.0;
+    }
     window.TextureManager?.applyMaterialTexture(material, obj, hexToVec3f);
 
     const sphere = new Module.Sphere(
@@ -154,9 +157,10 @@ function getCachedPtWasmMesh(obj) {
         cached.rx !== rx || cached.ry !== ry || cached.rz !== rz ||
         cached.scale !== scale
     ) {
+        const deg2rad = Math.PI / 180.0;
         cached.mesh.setTransform(
             { x: tx, y: ty, z: tz },
-            { x: rx, y: ry, z: rz },
+            { x: rx * deg2rad, y: ry * deg2rad, z: rz * deg2rad },
             scale
         );
         cached.tx = tx;
@@ -183,6 +187,9 @@ function getCachedPtWasmMesh(obj) {
             },
             obj.roughness !== undefined ? Number(obj.roughness) : 1.0
         );
+        if (material.metallic !== undefined) {
+            material.metallic = obj.metallic !== undefined ? Number(obj.metallic) : 0.0;
+        }
         window.TextureManager?.applyMaterialTexture(material, obj, hexToVec3f);
         cached.mesh.material = material;
         material.delete();
@@ -207,17 +214,22 @@ function buildWasmSceneVectors() {
     const spheresVector = new Module.VectorSphere();
     const meshesVector = new Module.VectorMesh();
     const lightsVector = new Module.VectorLight();
+    const sphereObjects = [];
+    const meshObjects = [];
+    const lightObjects = [];
 
     ptSceneObjects.forEach(obj => {
         if (obj.type === 'sphere') {
             const wasmSphere = getCachedPtWasmSphere(obj);
             if (wasmSphere) {
                 spheresVector.push_back(wasmSphere);
+                sphereObjects.push(obj);
             }
         } else if (obj.type === 'mesh') {
             const wasmMesh = getCachedPtWasmMesh(obj);
             if (wasmMesh) {
                 meshesVector.push_back(wasmMesh);
+                meshObjects.push(obj);
             }
         } else if (obj.type === 'light') {
             const lightColor = hexToVec3f(obj.color || '#ffffff');
@@ -232,8 +244,9 @@ function buildWasmSceneVectors() {
 
             lightsVector.push_back(light);
             light.delete();
+            lightObjects.push(obj);
         }
     });
 
-    return { spheresVector, meshesVector, lightsVector };
+    return { spheresVector, meshesVector, lightsVector, sphereObjects, meshObjects, lightObjects };
 }

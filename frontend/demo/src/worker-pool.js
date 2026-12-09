@@ -94,6 +94,7 @@ window.RenderWorkerPool = (() => {
                     specularExponent: obj.specularExponent !== undefined ? obj.specularExponent : 10.0,
                     refractiveIndex: obj.refractiveIndex !== undefined ? obj.refractiveIndex : 1.0,
                     roughness: obj.roughness !== undefined ? obj.roughness : 1.0,
+                    metallic: obj.metallic !== undefined ? Number(obj.metallic) : 0.0,
                     emissionIntensity: obj.emissionIntensity !== undefined ? obj.emissionIntensity : 0.0
                 });
             } else if (obj.type === 'mesh') {
@@ -123,6 +124,7 @@ window.RenderWorkerPool = (() => {
                     specularExponent: obj.specularExponent !== undefined ? obj.specularExponent : 10.0,
                     refractiveIndex: obj.refractiveIndex !== undefined ? obj.refractiveIndex : 1.0,
                     roughness: obj.roughness !== undefined ? obj.roughness : 1.0,
+                    metallic: obj.metallic !== undefined ? Number(obj.metallic) : 0.0,
                     emissionIntensity: obj.emissionIntensity !== undefined ? obj.emissionIntensity : 0.0
                 });
             } else if (obj.type === 'light') {
@@ -370,6 +372,7 @@ window.RenderWorkerPool = (() => {
                 seed = 42,
                 drtLens = null,
                 aoParams = null,
+                samplingConfig = null,
                 workerCount = null,
                 engineMode = null,
                 onTile = null,
@@ -392,6 +395,7 @@ window.RenderWorkerPool = (() => {
                 camera,
                 drtLens,
                 aoParams,
+                samplingConfig,
                 envMap,
                 textures
             }, usedWorkers);
@@ -522,6 +526,7 @@ window.RenderWorkerPool = (() => {
                 if (typeof onPassComplete === 'function') {
                     onPassComplete({
                         rgbaOut,
+                        linearAccum,
                         completedSpp: accumulatedSpp,
                         targetSpp,
                         metrics: { ...totalMetrics },
@@ -541,6 +546,7 @@ window.RenderWorkerPool = (() => {
             return {
                 cancelled: false,
                 rgba: rgbaOut,
+                linearAccum,
                 metrics: totalMetrics,
                 wallTimeMs,
                 workerCount: usedWorkers.length,

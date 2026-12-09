@@ -3,6 +3,7 @@ let cppPreviewTracer = null;
 let rtWorkerPool = null;
 let rtWorkerReady = false;
 let rtCameraController = null;
+let rtDiag = null;
 let rtRenderJobId = 0;
 
 const canvas = document.getElementById('test-canvas');
@@ -152,9 +153,10 @@ function getCachedWasmMesh(obj, albedo) {
         cached.rx !== rx || cached.ry !== ry || cached.rz !== rz ||
         cached.scale !== scale
     ) {
+        const deg2rad = Math.PI / 180.0;
         cached.mesh.setTransform(
             { x: tx, y: ty, z: tz },
-            { x: rx, y: ry, z: rz },
+            { x: rx * deg2rad, y: ry * deg2rad, z: rz * deg2rad },
             scale
         );
         cached.tx = tx;
@@ -201,6 +203,7 @@ function syncAllTracersWithTextures() {
     if (!window.TextureManager) return;
     if (cppRayTracer) window.TextureManager.syncTracer(cppRayTracer);
     if (cppPreviewTracer) window.TextureManager.syncTracer(cppPreviewTracer);
+    if (rtDiag) rtDiag.syncTextures();
 }
 
 function syncAllTracersEnvParamsOnly() {
@@ -302,6 +305,41 @@ function triggerRender(options = {}) {
     });
 }
 
+function buildRtDiagVectors() {
+    pruneWasmMeshCache();
+    pruneWasmSphereCache();
+    const spheresVector = new Module.VectorSphere();
+    const meshesVector = new Module.VectorMesh();
+    const lightsVector = new Module.VectorLight();
+    const sphereObjects = [];
+    const meshObjects = [];
+    const lightObjects = [];
+
+    sceneObjects.forEach(obj => {
+        if (obj.type === 'sphere') {
+            const wasmSphere = getCachedWasmSphere(obj, currentStepIndex);
+            if (wasmSphere) {
+                spheresVector.push_back(wasmSphere);
+                sphereObjects.push(obj);
+            }
+        } else if (obj.type === 'mesh') {
+            const albedo = getStepAdaptedAlbedo(obj.albedo, currentStepIndex);
+            const wasmMesh = getCachedWasmMesh(obj, albedo);
+            if (wasmMesh) {
+                meshesVector.push_back(wasmMesh);
+                meshObjects.push(obj);
+            }
+        } else if (obj.type === 'light') {
+            const light = new Module.Light({ x: obj.x, y: obj.y, z: obj.z }, obj.intensity);
+            lightsVector.push_back(light);
+            light.delete();
+            lightObjects.push(obj);
+        }
+    });
+
+    return { spheresVector, meshesVector, lightsVector, sphereObjects, meshObjects, lightObjects };
+}
+
 function executeRender(usePreview = false) {
     if (!cppRayTracer) return;
 
@@ -312,6 +350,17 @@ function executeRender(usePreview = false) {
     fovLabel.innerText = fovValue.toFixed(2);
     if (bgColorLabel) bgColorLabel.innerText = bgColorInput.value;
 
+    const camera = rtCameraController ? rtCameraController.getCamera() : null;
+    rtDiag?.markSceneDirty();
+
+    if (rtDiag && rtDiag.getAovChannel() > 0) {
+        const aovRes = rtDiag.presentAovIfActive(fovValue, camera, buildRtDiagVectors);
+        if (aovRes) {
+            timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
     const background_color = hexToVec3f(bgColorInput.value);
 
     if (!usePreview && rtWorkerReady && rtWorkerPool && window.RenderWorkerPool) {
@@ -319,7 +368,6 @@ function executeRender(usePreview = false) {
             adaptAlbedoFn: (albedo) => getStepAdaptedAlbedo(albedo, currentStepIndex)
         });
         const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(sceneObjects);
-        const camera = rtCameraController ? rtCameraController.getCamera() : null;
 
         rtWorkerPool.renderTiledFrame({
             algo: 'rt',
@@ -340,6 +388,14 @@ function executeRender(usePreview = false) {
             onPassComplete: ({ metrics, wallTimeMs }) => {
                 if (jobId !== rtRenderJobId) return;
                 window.lastRtMetrics = metrics;
+                rtDiag?.cacheAndPostProcess({
+                    rgba: fullImgData.data,
+                    spp: 1,
+                    fov: fovValue,
+                    camera,
+                    buildVectorsFn: buildRtDiagVectors,
+                    applyDenoise: false
+                });
                 const cfg = rtWorkerPool.getConfig();
                 const triInfo = metrics.triangleTests > 0 ? ` | Δ-тестов: ${Math.round(metrics.triangleTests).toLocaleString()}` : '';
                 timerDiv.innerText = `Время (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}): ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}${triInfo}`;
@@ -408,6 +464,14 @@ function executeRender(usePreview = false) {
     } else {
         fullImgData.data.set(memoryView);
         ctx.putImageData(fullImgData, 0, 0);
+        rtDiag?.cacheAndPostProcess({
+            rgba: fullImgData.data,
+            spp: 1,
+            fov: fovValue,
+            camera,
+            buildVectorsFn: buildRtDiagVectors,
+            applyDenoise: false
+        });
     }
 
     const elapsedMs = performance.now() - t0;
@@ -430,8 +494,10 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearWasmSphereCache();
     sceneObjects = cloneRtSceneObjects(preset.objects);
     selectedObjectId = null;
+    rtCameraController?.setDefaultFov(preset.fov, true);
     rtCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
+    if (fovLabel) fovLabel.innerText = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
     renderOutliner();
@@ -668,6 +734,29 @@ window.Module = {
         try {
             cppRayTracer = new Module.RayTracer(WIDTH, HEIGHT);
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
+
+            if (window.StudioDiagnostics && !rtDiag) {
+                rtDiag = window.StudioDiagnostics.createController({
+                    width: WIDTH,
+                    height: HEIGHT,
+                    canvas,
+                    ctx,
+                    aovSelect: document.getElementById('param-aov-mode'),
+                    statusBadge: document.getElementById('diag-status-badge'),
+                    onAovChange: (channel) => {
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = rtCameraController ? rtCameraController.getCamera() : null;
+                        if (channel > 0) {
+                            rtDiag.presentAovIfActive(fovVal, cam, buildRtDiagVectors);
+                        } else {
+                            const restored = rtDiag.refreshDisplayFromCache(fovVal, cam, buildRtDiagVectors);
+                            if (!restored) triggerRender();
+                        }
+                    }
+                });
+                rtDiag.initWasm(Module);
+            }
+
             syncAllTracersWithTextures();
 
             if (window.DemoCameraController && !rtCameraController) {
@@ -675,7 +764,28 @@ window.Module = {
                     canvas,
                     defaultPosition: { x: 0, y: 0, z: 0 },
                     defaultTarget: { x: 0, y: 0, z: -13 },
-                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                    fovInput,
+                    fovLabel,
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive }),
+                    onFovChange: (_fov, interactive) => triggerRender({ interactive }),
+                    onPickObject: ({ normX, normY }) => {
+                        if (!rtDiag) return null;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = rtCameraController.getCamera();
+                        const picked = rtDiag.pickObject(normX, normY, fovVal, cam, sceneObjects, buildRtDiagVectors);
+                        if (picked && picked.obj) {
+                            if (selectedObjectId !== picked.obj.id) {
+                                selectedObjectId = picked.obj.id;
+                                renderOutliner();
+                                renderInspector();
+                            }
+                            return picked;
+                        }
+                        return null;
+                    },
+                    onDragObject: ({ interactive }) => {
+                        triggerRender({ interactive });
+                    }
                 });
             }
 

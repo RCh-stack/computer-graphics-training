@@ -361,7 +361,17 @@ function renderInspector() {
 
                 <div>
                     <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Поворот Y (Yaw):</span><span id="insp-val-roty" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotY || 0)}°</span></div>
-                    <input type="range" id="insp-roty" min="-180" max="180" step="5" value="${obj.rotY || 0}" class="w-full accent-cyan-500 cursor-pointer">
+                    <input type="range" id="insp-roty" min="-180" max="180" step="1" value="${Math.round(obj.rotY || 0)}" class="w-full accent-cyan-500 cursor-pointer">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Наклон X (Pitch):</span><span id="insp-val-rotx" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotX || 0)}°</span></div>
+                    <input type="range" id="insp-rotx" min="-180" max="180" step="1" value="${Math.round(obj.rotX || 0)}" class="w-full accent-cyan-500 cursor-pointer">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Крен Z (Roll):</span><span id="insp-val-rotz" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotZ || 0)}°</span></div>
+                    <input type="range" id="insp-rotz" min="-180" max="180" step="1" value="${Math.round(obj.rotZ || 0)}" class="w-full accent-cyan-500 cursor-pointer">
                 </div>
 
                 <div>
@@ -418,6 +428,8 @@ function renderInspector() {
         bindLiveSlider('insp-y', obj, 'y', 'insp-val-y', 1);
         bindLiveSlider('insp-z', obj, 'z', 'insp-val-z', 1);
         bindLiveSlider('insp-roty', obj, 'rotY', 'insp-val-roty', 0, '°');
+        bindLiveSlider('insp-rotx', obj, 'rotX', 'insp-val-rotx', 0, '°');
+        bindLiveSlider('insp-rotz', obj, 'rotZ', 'insp-val-rotz', 0, '°');
         bindLiveSlider('insp-scale', obj, 'scale', 'insp-val-scale', 1);
 
         const colorInput = document.getElementById('insp-color');

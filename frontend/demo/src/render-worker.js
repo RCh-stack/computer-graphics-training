@@ -24,7 +24,7 @@ function hexToVec3f(hex) {
 
 function buildMatSig(obj) {
     const a = obj.albedo || {};
-    return `${a.x}|${a.y}|${a.z}|${a.w}|${obj.color}|${obj.specularExponent}|${obj.refractiveIndex}|${obj.roughness}|${obj.emissionIntensity}|${obj.textureType}|${obj.texScale}|${obj.textureId}|${obj.secondaryColor}`;
+    return `${a.x}|${a.y}|${a.z}|${a.w}|${obj.color}|${obj.specularExponent}|${obj.refractiveIndex}|${obj.roughness}|${obj.metallic || 0}|${obj.emissionIntensity}|${obj.textureType}|${obj.texScale}|${obj.textureId}|${obj.secondaryColor}`;
 }
 
 function createWasmMaterial(obj) {
@@ -39,6 +39,7 @@ function createWasmMaterial(obj) {
         { x: baseColor.x * em, y: baseColor.y * em, z: baseColor.z * em },
         obj.roughness !== undefined ? Number(obj.roughness) : 1.0
     );
+    mat.metallic = obj.metallic !== undefined ? Number(obj.metallic) : 0.0;
     mat.texture_type = Number(obj.textureType) || 0;
     mat.tex_scale = obj.texScale !== undefined ? Number(obj.texScale) : 2.0;
     mat.texture_id = obj.textureId !== undefined ? Number(obj.textureId) : -1;
@@ -286,6 +287,17 @@ self.onmessage = async (event) => {
                 tracer.setCamera(msg.camera.position, msg.camera.target, msg.camera.up);
             } else {
                 tracer.resetCamera();
+            }
+
+            if (msg.algo === 'pt' && msg.samplingConfig && typeof tracer.setSamplingConfig === 'function') {
+                tracer.setSamplingConfig(
+                    msg.samplingConfig.useQmc !== false,
+                    msg.samplingConfig.useMis !== false
+                );
+            }
+
+            if ((msg.algo === 'drt' || msg.algo === 'ao') && msg.samplingConfig && typeof tracer.setQmcEnabled === 'function') {
+                tracer.setQmcEnabled(msg.samplingConfig.useQmc !== false);
             }
 
             if (msg.algo === 'drt' && msg.drtLens) {

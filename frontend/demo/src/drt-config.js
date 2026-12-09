@@ -37,14 +37,25 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 25.0,
         refractiveIndex: 1.0,
         roughness: 1.0,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     satin_metal: {
-        name: "Шлифованный металл (Glossy)",
+        name: "Шлифованный металл (GGX)",
         albedo: { x: 0.25, y: 0.45, z: 0.70, w: 0.0 },
         specularExponent: 180.0,
         refractiveIndex: 1.0,
         roughness: 0.32,
+        metallic: 0.90,
+        emissionIntensity: 0.0
+    },
+    gold_metal: {
+        name: "Золото / Металл (GGX)",
+        albedo: { x: 0.05, y: 0.90, z: 0.95, w: 0.0 },
+        specularExponent: 800.0,
+        refractiveIndex: 1.0,
+        roughness: 0.18,
+        metallic: 1.0,
         emissionIntensity: 0.0
     },
     polished_glossy: {
@@ -53,6 +64,7 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 420.0,
         refractiveIndex: 1.0,
         roughness: 0.14,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     mirror: {
@@ -61,6 +73,7 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 1425.0,
         refractiveIndex: 1.0,
         roughness: 0.0,
+        metallic: 1.0,
         emissionIntensity: 0.0
     },
     frosted_glass: {
@@ -69,6 +82,7 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 125.0,
         refractiveIndex: 1.5,
         roughness: 0.28,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     crystal_glass: {
@@ -77,6 +91,7 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 125.0,
         refractiveIndex: 1.5,
         roughness: 0.02,
+        metallic: 0.0,
         emissionIntensity: 0.0
     },
     emissive: {
@@ -85,6 +100,7 @@ const DRT_MATERIAL_PRESETS = {
         specularExponent: 10.0,
         refractiveIndex: 1.0,
         roughness: 1.0,
+        metallic: 0.0,
         emissionIntensity: 2.8
     }
 };

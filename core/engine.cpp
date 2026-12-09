@@ -15,6 +15,8 @@
 #include "src/render_metrics.h"
 #include "src/texture.h"
 #include "src/camera.h"
+#include "src/gbuffer.h"
+#include "src/denoiser.h"
 
 using namespace RayTracing;
 using namespace PathTracing;
@@ -91,6 +93,17 @@ public:
         const std::vector<Mesh>& meshes) const
     {
         return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
+    }
+
+    PickResult pickObject(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights) const
+    {
+        return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -258,6 +271,8 @@ private:
     int height;
     uint32_t baseSeed;
     uint32_t accumulatedSamples;
+    bool useQmc;
+    bool useMis;
     std::vector<Vec3f> accumBuffer;
     std::vector<unsigned char> rgbaBuffer;
     std::vector<float> tileLinearBuffer;
@@ -279,7 +294,12 @@ private:
 
 public:
     PathTracer(int w, int h)
-        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u) {}
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u), useQmc(true), useMis(true) {}
+
+    void setSamplingConfig(bool qmc, bool mis) {
+        useQmc = qmc;
+        useMis = mis;
+    }
 
     void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
         camera.setLookAt(pos, target, up);
@@ -297,6 +317,17 @@ public:
         const std::vector<Mesh>& meshes) const
     {
         return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
+    }
+
+    PickResult pickObject(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights) const
+    {
+        return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -391,7 +422,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = startSample + s;
-                    RngState rng(hash_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    RngState rng(hash_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -402,7 +434,7 @@ public:
                     Vec3f rayOrig, dir;
                     camera.generatePrimaryRay(x, y, rayOrig, dir);
                     Vec3f sampleColor = trace_path_step_dispatcher(
-                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures
+                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures, useMis
                     );
 
                     sumColor = sumColor + sampleColor;
@@ -476,7 +508,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = baseSample + s;
-                    RngState rng(hash_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    RngState rng(hash_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -487,7 +520,7 @@ public:
                     Vec3f rayOrig, dir;
                     camera.generatePrimaryRay(x, y, rayOrig, dir);
                     Vec3f sampleColor = trace_path_step_dispatcher(
-                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures
+                        rayOrig, dir, backg, spheres, meshes, lights, current_step, rng, passMetrics, envMap, sceneTextures, useMis
                     );
 
                     sumColor = sumColor + sampleColor;
@@ -530,6 +563,7 @@ private:
     int height;
     uint32_t baseSeed;
     uint32_t accumulatedSamples;
+    bool useQmc;
     float lensAperture;
     float focalDistance;
     std::vector<Vec3f> accumBuffer;
@@ -553,8 +587,12 @@ private:
 
 public:
     DistributionRayTracer(int w, int h)
-        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u),
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u), useQmc(true),
           lensAperture(0.18f), focalDistance(10.0f) {}
+
+    void setQmcEnabled(bool qmc) {
+        useQmc = qmc;
+    }
 
     void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
         camera.setLookAt(pos, target, up);
@@ -572,6 +610,17 @@ public:
         const std::vector<Mesh>& meshes) const
     {
         return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
+    }
+
+    PickResult pickObject(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights) const
+    {
+        return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -673,7 +722,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = startSample + s;
-                    DistRng rng(hash_pixel_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    DistRng rng(hash_pixel_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -768,7 +818,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = baseSample + s;
-                    DistRng rng(hash_pixel_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    DistRng rng(hash_pixel_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -830,6 +881,7 @@ private:
     int height;
     uint32_t baseSeed;
     uint32_t accumulatedSamples;
+    bool useQmc;
     AOConfig aoConfig;
     std::vector<Vec3f> accumBuffer;
     std::vector<unsigned char> rgbaBuffer;
@@ -852,7 +904,11 @@ private:
 
 public:
     AmbientOcclusionTracer(int w, int h)
-        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u) {}
+        : width(w), height(h), baseSeed(42u), accumulatedSamples(0u), useQmc(true) {}
+
+    void setQmcEnabled(bool qmc) {
+        useQmc = qmc;
+    }
 
     void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
         camera.setLookAt(pos, target, up);
@@ -870,6 +926,17 @@ public:
         const std::vector<Mesh>& meshes) const
     {
         return pickCameraFocusDistance(camera, normX, normY, width, height, fov, spheres, meshes);
+    }
+
+    PickResult pickObject(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights) const
+    {
+        return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
     }
 
     void setEnvironmentMap(int w, int h, emscripten::val rgbaUint8) {
@@ -989,7 +1056,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = startSample + s;
-                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -1076,7 +1144,8 @@ public:
 
                 for (uint32_t s = 0; s < passSpp; s++) {
                     const uint32_t globalSampleIdx = baseSample + s;
-                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed));
+                    const uint32_t pixelHash = QmcPbr::pcg_hash(pixelIdx ^ (baseSeed * 0x9E3779B9u));
+                    AoRng rng(AmbientOcclusion::hash_ao_seed(pixelIdx, globalSampleIdx, baseSeed), useQmc, globalSampleIdx, pixelHash);
 
                     const float jx = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
                     const float jy = (globalSampleIdx == 0) ? 0.5f : rng.nextFloat();
@@ -1125,6 +1194,158 @@ public:
     }
 };
 
+class SceneDiagnostics {
+private:
+    int width;
+    int height;
+    CameraBasis camera;
+    std::vector<TextureBuffer> sceneTextures;
+    std::vector<GBufferPixel> gbuffer;
+    std::vector<unsigned char> aovRgbaBuffer;
+    std::vector<unsigned char> denoisedRgbaBuffer;
+    std::vector<Vec3f> scratchLinear;
+    float maxDepth;
+    float maxBvhCost;
+    bool gbufferValid;
+
+public:
+    SceneDiagnostics(int w, int h)
+        : width(w), height(h), maxDepth(1.0f), maxBvhCost(1.0f), gbufferValid(false) {}
+
+    void setCamera(Vec3f pos, Vec3f target, Vec3f up) {
+        camera.setLookAt(pos, target, up);
+    }
+
+    void resetCamera() {
+        camera.reset();
+    }
+
+    void uploadTexture(int slotId, int w, int h, emscripten::val rgbaUint8) {
+        if (slotId < 0 || slotId > 64 || w <= 0 || h <= 0) return;
+        std::vector<uint8_t> pixels = emscripten::vecFromJSArray<uint8_t>(rgbaUint8);
+        if (pixels.size() < static_cast<size_t>(w) * static_cast<size_t>(h) * 4) return;
+        if (static_cast<size_t>(slotId) >= sceneTextures.size()) {
+            sceneTextures.resize(static_cast<size_t>(slotId) + 1);
+        }
+        sceneTextures[static_cast<size_t>(slotId)].setPixels(w, h, std::move(pixels));
+    }
+
+    double computeGBuffer(
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights)
+    {
+        auto tStart = std::chrono::high_resolution_clock::now();
+        GBufferTools::computeGBufferPass(
+            width, height, camera, fov, spheres, meshes, lights, sceneTextures,
+            gbuffer, maxDepth, maxBvhCost
+        );
+        gbufferValid = true;
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        return std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+    }
+
+    void renderAov(int channel) {
+        if (!gbufferValid) return;
+        GBufferTools::encodeAovToRgba(
+            width, height, static_cast<AovChannel>(channel),
+            gbuffer, maxDepth, maxBvhCost, aovRgbaBuffer
+        );
+    }
+
+    uintptr_t getAovBufferPointer() {
+        return reinterpret_cast<uintptr_t>(aovRgbaBuffer.data());
+    }
+
+    float getMaxBvhCost() const {
+        return maxBvhCost;
+    }
+
+    float getMaxDepth() const {
+        return maxDepth;
+    }
+
+    double denoiseLinear(
+        emscripten::val linearRgbFloat32,
+        int spp,
+        int iterations,
+        float sigmaColor,
+        float sigmaNormal,
+        float sigmaDepth)
+    {
+        if (!gbufferValid) return 0.0;
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        std::vector<float> raw = emscripten::vecFromJSArray<float>(linearRgbFloat32);
+        if (raw.size() < pixelCount * 3) return 0.0;
+
+        auto tStart = std::chrono::high_resolution_clock::now();
+        const float invSpp = 1.0f / static_cast<float>(std::max(1, spp));
+        scratchLinear.resize(pixelCount);
+        for (size_t i = 0; i < pixelCount; i++) {
+            scratchLinear[i] = Vec3f(
+                raw[i * 3] * invSpp,
+                raw[i * 3 + 1] * invSpp,
+                raw[i * 3 + 2] * invSpp
+            );
+        }
+
+        Denoiser::applyATrousWavelet(
+            width, height, scratchLinear, gbuffer,
+            iterations, sigmaColor, sigmaNormal, sigmaDepth,
+            denoisedRgbaBuffer
+        );
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        return std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+    }
+
+    double denoiseRgbaFallback(
+        emscripten::val srgbRgbaUint8,
+        int iterations,
+        float sigmaColor,
+        float sigmaNormal,
+        float sigmaDepth)
+    {
+        if (!gbufferValid) return 0.0;
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        std::vector<uint8_t> raw = emscripten::vecFromJSArray<uint8_t>(srgbRgbaUint8);
+        if (raw.size() < pixelCount * 4) return 0.0;
+
+        auto tStart = std::chrono::high_resolution_clock::now();
+        scratchLinear.resize(pixelCount);
+        for (size_t i = 0; i < pixelCount; i++) {
+            scratchLinear[i] = Vec3f(
+                std::pow(raw[i * 4] * (1.0f / 255.0f), 2.2f),
+                std::pow(raw[i * 4 + 1] * (1.0f / 255.0f), 2.2f),
+                std::pow(raw[i * 4 + 2] * (1.0f / 255.0f), 2.2f)
+            );
+        }
+
+        Denoiser::applyATrousWavelet(
+            width, height, scratchLinear, gbuffer,
+            iterations, sigmaColor, sigmaNormal, sigmaDepth,
+            denoisedRgbaBuffer
+        );
+        auto tEnd = std::chrono::high_resolution_clock::now();
+        return std::chrono::duration<double, std::milli>(tEnd - tStart).count();
+    }
+
+    uintptr_t getDenoisedBufferPointer() {
+        return reinterpret_cast<uintptr_t>(denoisedRgbaBuffer.data());
+    }
+
+    PickResult pickObject(
+        float normX,
+        float normY,
+        float fov,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights) const
+    {
+        return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
+    }
+};
+
 EMSCRIPTEN_BINDINGS(raytracing_engine) {
     emscripten::function("isSimdEnabled", &isSimdEnabled);
 
@@ -1133,6 +1354,12 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
     emscripten::register_vector<Sphere>("VectorSphere");
     emscripten::register_vector<Mesh>("VectorMesh");
     emscripten::register_vector<Light>("VectorLight");
+
+    emscripten::value_object<PickResult>("PickResult")
+        .field("hitType", &PickResult::hitType)
+        .field("index", &PickResult::index)
+        .field("distance", &PickResult::distance)
+        .field("hitPoint", &PickResult::hitPoint);
 
     emscripten::value_object<RenderMetrics>("RenderMetrics")
         .field("renderTimeMs", &RenderMetrics::renderTimeMs)
@@ -1158,6 +1385,7 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .property("refractive_index", &Material::refractive_index)
         .property("emission", &Material::emission)
         .property("roughness", &Material::roughness)
+        .property("metallic", &Material::metallic)
         .property("texture_type", &Material::texture_type)
         .property("secondary_color", &Material::secondary_color)
         .property("tex_scale", &Material::tex_scale)
@@ -1195,11 +1423,27 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .property("radius", &Light::radius)
         .property("color", &Light::color);
 
+    emscripten::class_<SceneDiagnostics>("SceneDiagnostics")
+        .constructor<int, int>()
+        .function("setCamera", &SceneDiagnostics::setCamera)
+        .function("resetCamera", &SceneDiagnostics::resetCamera)
+        .function("uploadTexture", &SceneDiagnostics::uploadTexture)
+        .function("computeGBuffer", &SceneDiagnostics::computeGBuffer)
+        .function("renderAov", &SceneDiagnostics::renderAov)
+        .function("getAovBufferPointer", &SceneDiagnostics::getAovBufferPointer)
+        .function("getMaxBvhCost", &SceneDiagnostics::getMaxBvhCost)
+        .function("getMaxDepth", &SceneDiagnostics::getMaxDepth)
+        .function("denoiseLinear", &SceneDiagnostics::denoiseLinear)
+        .function("denoiseRgbaFallback", &SceneDiagnostics::denoiseRgbaFallback)
+        .function("getDenoisedBufferPointer", &SceneDiagnostics::getDenoisedBufferPointer)
+        .function("pickObject", &SceneDiagnostics::pickObject);
+
     emscripten::class_<RayTracer>("RayTracer")
         .constructor<int, int>()
         .function("setCamera", &RayTracer::setCamera)
         .function("resetCamera", &RayTracer::resetCamera)
         .function("pickFocusDistance", &RayTracer::pickFocusDistance)
+        .function("pickObject", &RayTracer::pickObject)
         .function("setEnvironmentMap", &RayTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &RayTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &RayTracer::clearEnvironmentMap)
@@ -1214,9 +1458,11 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
 
     emscripten::class_<PathTracer>("PathTracer")
         .constructor<int, int>()
+        .function("setSamplingConfig", &PathTracer::setSamplingConfig)
         .function("setCamera", &PathTracer::setCamera)
         .function("resetCamera", &PathTracer::resetCamera)
         .function("pickFocusDistance", &PathTracer::pickFocusDistance)
+        .function("pickObject", &PathTracer::pickObject)
         .function("setEnvironmentMap", &PathTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &PathTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &PathTracer::clearEnvironmentMap)
@@ -1234,9 +1480,11 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
 
     emscripten::class_<DistributionRayTracer>("DistributionRayTracer")
         .constructor<int, int>()
+        .function("setQmcEnabled", &DistributionRayTracer::setQmcEnabled)
         .function("setCamera", &DistributionRayTracer::setCamera)
         .function("resetCamera", &DistributionRayTracer::resetCamera)
         .function("pickFocusDistance", &DistributionRayTracer::pickFocusDistance)
+        .function("pickObject", &DistributionRayTracer::pickObject)
         .function("setEnvironmentMap", &DistributionRayTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &DistributionRayTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &DistributionRayTracer::clearEnvironmentMap)
@@ -1255,9 +1503,11 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
 
     emscripten::class_<AmbientOcclusionTracer>("AmbientOcclusionTracer")
         .constructor<int, int>()
+        .function("setQmcEnabled", &AmbientOcclusionTracer::setQmcEnabled)
         .function("setCamera", &AmbientOcclusionTracer::setCamera)
         .function("resetCamera", &AmbientOcclusionTracer::resetCamera)
         .function("pickFocusDistance", &AmbientOcclusionTracer::pickFocusDistance)
+        .function("pickObject", &AmbientOcclusionTracer::pickObject)
         .function("setEnvironmentMap", &AmbientOcclusionTracer::setEnvironmentMap)
         .function("setEnvironmentParams", &AmbientOcclusionTracer::setEnvironmentParams)
         .function("clearEnvironmentMap", &AmbientOcclusionTracer::clearEnvironmentMap)

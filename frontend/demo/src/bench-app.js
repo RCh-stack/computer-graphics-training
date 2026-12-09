@@ -109,9 +109,10 @@ function updateModeAndHeadersUI() {
     const mode = modeSelect ? modeSelect.value : 'quad';
     const isQuad = mode === 'quad';
     const isPerf = mode === 'scaling' || mode === 'simd_compare';
+    const isDenoiseQmc = mode === 'denoise_qmc';
 
     if (groupPairAlgos) {
-        groupPairAlgos.classList.toggle('hidden', isQuad || isPerf);
+        groupPairAlgos.classList.toggle('hidden', isQuad || isPerf || isDenoiseQmc);
     }
 
     const groupPerfOptions = document.getElementById('group-perf-options');
@@ -176,6 +177,24 @@ function updateModeAndHeadersUI() {
 
         if (groupDrtLens) groupDrtLens.classList.toggle('hidden', perfAlgoKey !== 'drt');
         if (groupRtaoParams) groupRtaoParams.classList.toggle('hidden', perfAlgoKey !== 'ao');
+        return;
+    }
+
+    if (isDenoiseQmc) {
+        if (dotA) dotA.className = 'w-2 h-2 rounded-full bg-rose-500 shrink-0';
+        if (titleA) titleA.innerText = 'Low SPP: PRNG (Базовый)';
+        if (badgeA) badgeA.className = 'text-[11px] font-mono text-rose-500 font-bold shrink-0';
+
+        if (dotB) dotB.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+        if (titleB) titleB.innerText = 'Low SPP: QMC + MIS + À-Trous';
+        if (badgeB) badgeB.className = 'text-[11px] font-mono text-emerald-500 font-bold shrink-0';
+
+        if (dotC) dotC.className = 'w-2 h-2 rounded-full bg-blue-500 shrink-0';
+        if (titleC) titleC.innerText = 'Эталон Ground Truth (PT)';
+        if (badgeC) badgeC.className = 'text-[11px] font-mono text-blue-500 font-bold shrink-0';
+
+        if (groupDrtLens) groupDrtLens.classList.add('hidden');
+        if (groupRtaoParams) groupRtaoParams.classList.add('hidden');
         return;
     }
 
@@ -1747,7 +1766,7 @@ async function startBenchmark() {
             await runQuadSweep();
         } else if (mode === 'convergence') {
             await runConvergenceSweep();
-        } else if (mode === 'scaling' || mode === 'simd_compare') {
+        } else if (mode === 'scaling' || mode === 'simd_compare' || mode === 'denoise_qmc') {
             const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS['640x360'];
             const scene = BENCH_SCENES[sceneSelect.value];
             activeWidth = res.width;
@@ -1760,7 +1779,8 @@ async function startBenchmark() {
                 scene,
                 width: res.width,
                 height: res.height,
-                targetSpp: parseInt(sppSlider.value, 10) || 16,
+                targetSpp: parseInt(sppSlider.value, 10) || 8,
+                gtSpp: parseInt(gtSppSelect?.value, 10) || 128,
                 useBvh: isBvhEnabled(),
                 drtLens: getDrtLensParams(),
                 aoParams: getRtaoParams(),
@@ -1768,12 +1788,15 @@ async function startBenchmark() {
                 putRgbaToCanvas,
                 setProgress,
                 hexToVec3f,
+                buildSceneVectors,
                 isCancelled: () => cancelRequested
             };
             if (mode === 'scaling') {
                 await window.BenchPerf?.runThreadScalingSweep(perfHelpers);
-            } else {
+            } else if (mode === 'simd_compare') {
                 await window.BenchPerf?.runSimdComparisonSweep(perfHelpers);
+            } else {
+                await window.BenchPerf?.runDenoiseQmcBenchmark(perfHelpers);
             }
         } else {
             await runStandardOrEqualTime(mode);
@@ -1803,7 +1826,7 @@ function exportBenchmarkCsv() {
     const ao = getRtaoParams();
     const aoMeta = `R_max=${ao.maxDistance.toFixed(1)};AO_лучей=${ao.aoRaysPerHit};Выборка=${ao.samplingMode === 0 ? 'Cosine' : 'Uniform'};Falloff=${ao.falloffPower.toFixed(1)}`;
 
-    if ((lastRunMode === 'scaling' || lastRunMode === 'simd_compare') && window.BenchPerf) {
+    if ((lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc') && window.BenchPerf) {
         if (window.BenchPerf.exportLastCsv(sceneName, activeWidth, activeHeight)) return;
     }
 
@@ -2110,10 +2133,10 @@ modeSelect.addEventListener('change', () => {
     modeHint.innerText = BENCH_MODE_HINTS[mode] || '';
     document.getElementById('group-standard-spp').classList.toggle(
         'hidden',
-        mode !== 'standard' && mode !== 'quad' && mode !== 'scaling' && mode !== 'simd_compare'
+        mode !== 'standard' && mode !== 'quad' && mode !== 'scaling' && mode !== 'simd_compare' && mode !== 'denoise_qmc'
     );
     document.getElementById('group-equal-time').classList.toggle('hidden', mode !== 'equal_time');
-    document.getElementById('group-convergence').classList.toggle('hidden', mode !== 'convergence');
+    document.getElementById('group-convergence').classList.toggle('hidden', mode !== 'convergence' && mode !== 'denoise_qmc');
     updateModeAndHeadersUI();
 });
 
@@ -2147,7 +2170,7 @@ btnExportCsv.addEventListener('click', exportBenchmarkCsv);
 
 document.getElementById('theme-toggle')?.addEventListener('click', () => {
     setTimeout(() => {
-        if (lastRunMode === 'scaling' || lastRunMode === 'simd_compare') {
+        if (lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc') {
             window.BenchPerf?.redrawLastCharts();
         } else if (lastRunMode === 'quad' && lastQuadData) {
             drawRaysBarChartQuad(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);

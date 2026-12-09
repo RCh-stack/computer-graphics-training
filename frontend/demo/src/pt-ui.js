@@ -264,6 +264,11 @@ function renderInspector() {
                     </div>
 
                     <div>
+                        <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Металличность (GGX):</span><span id="insp-val-metallic" class="font-mono text-amber-500 font-semibold">${(Number(obj.metallic) || 0).toFixed(2)}</span></div>
+                        <input type="range" id="insp-metallic" min="0.0" max="1.0" step="0.02" value="${Number(obj.metallic) || 0}" class="w-full accent-amber-500 cursor-pointer">
+                    </div>
+
+                    <div>
                         <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Свечение (Emission):</span><span id="insp-val-em" class="font-mono text-amber-500 font-semibold">${emissionVal.toFixed(1)}</span></div>
                         <input type="range" id="insp-em" min="0.0" max="8.0" step="0.2" value="${emissionVal}" class="w-full accent-amber-500 cursor-pointer">
                     </div>
@@ -289,6 +294,7 @@ function renderInspector() {
                 obj.specularExponent = preset.specularExponent;
                 obj.refractiveIndex = preset.refractiveIndex;
                 obj.roughness = preset.roughness;
+                obj.metallic = preset.metallic !== undefined ? preset.metallic : 0.0;
                 obj.emissionIntensity = preset.emissionIntensity;
 
                 renderInspector();
@@ -301,6 +307,7 @@ function renderInspector() {
         bindLiveSlider('insp-z', obj, 'z', 'insp-val-z', 1);
         bindLiveSlider('insp-r', obj, 'r', 'insp-val-r', 1);
         bindLiveSlider('insp-rough', obj, 'roughness', 'insp-val-rough', 2);
+        bindLiveSlider('insp-metallic', obj, 'metallic', 'insp-val-metallic', 2);
         bindLiveSlider('insp-em', obj, 'emissionIntensity', 'insp-val-em', 1);
 
         const colorInput = document.getElementById('insp-color');
@@ -380,7 +387,17 @@ function renderInspector() {
 
                 <div>
                     <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Поворот Y (Yaw):</span><span id="insp-val-roty" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotY || 0)}°</span></div>
-                    <input type="range" id="insp-roty" min="-180" max="180" step="5" value="${obj.rotY || 0}" class="w-full accent-cyan-500 cursor-pointer">
+                    <input type="range" id="insp-roty" min="-180" max="180" step="1" value="${Math.round(obj.rotY || 0)}" class="w-full accent-cyan-500 cursor-pointer">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Наклон X (Pitch):</span><span id="insp-val-rotx" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotX || 0)}°</span></div>
+                    <input type="range" id="insp-rotx" min="-180" max="180" step="1" value="${Math.round(obj.rotX || 0)}" class="w-full accent-cyan-500 cursor-pointer">
+                </div>
+
+                <div>
+                    <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Крен Z (Roll):</span><span id="insp-val-rotz" class="font-mono text-cyan-500 font-semibold">${Math.round(obj.rotZ || 0)}°</span></div>
+                    <input type="range" id="insp-rotz" min="-180" max="180" step="1" value="${Math.round(obj.rotZ || 0)}" class="w-full accent-cyan-500 cursor-pointer">
                 </div>
 
                 <div>
@@ -392,6 +409,11 @@ function renderInspector() {
                     <div>
                         <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Шероховатость (Roughness):</span><span id="insp-val-rough" class="font-mono text-amber-500 font-semibold">${roughnessVal.toFixed(2)}</span></div>
                         <input type="range" id="insp-rough" min="0.0" max="1.0" step="0.02" value="${roughnessVal}" class="w-full accent-amber-500 cursor-pointer">
+                    </div>
+
+                    <div>
+                        <div class="flex justify-between text-[var(--text-main)] mb-1"><span>Металличность (GGX):</span><span id="insp-val-metallic" class="font-mono text-amber-500 font-semibold">${(Number(obj.metallic) || 0).toFixed(2)}</span></div>
+                        <input type="range" id="insp-metallic" min="0.0" max="1.0" step="0.02" value="${Number(obj.metallic) || 0}" class="w-full accent-amber-500 cursor-pointer">
                     </div>
 
                     <div>
@@ -433,6 +455,7 @@ function renderInspector() {
                 obj.specularExponent = preset.specularExponent;
                 obj.refractiveIndex = preset.refractiveIndex;
                 obj.roughness = preset.roughness;
+                obj.metallic = preset.metallic !== undefined ? preset.metallic : 0.0;
                 obj.emissionIntensity = preset.emissionIntensity;
 
                 renderInspector();
@@ -449,8 +472,11 @@ function renderInspector() {
         bindLiveSlider('insp-y', obj, 'y', 'insp-val-y', 1);
         bindLiveSlider('insp-z', obj, 'z', 'insp-val-z', 1);
         bindLiveSlider('insp-roty', obj, 'rotY', 'insp-val-roty', 0, '°');
+        bindLiveSlider('insp-rotx', obj, 'rotX', 'insp-val-rotx', 0, '°');
+        bindLiveSlider('insp-rotz', obj, 'rotZ', 'insp-val-rotz', 0, '°');
         bindLiveSlider('insp-scale', obj, 'scale', 'insp-val-scale', 1);
         bindLiveSlider('insp-rough', obj, 'roughness', 'insp-val-rough', 2);
+        bindLiveSlider('insp-metallic', obj, 'metallic', 'insp-val-metallic', 2);
         bindLiveSlider('insp-em', obj, 'emissionIntensity', 'insp-val-em', 1);
 
         const colorInput = document.getElementById('insp-color');

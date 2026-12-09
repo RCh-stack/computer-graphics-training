@@ -3,6 +3,7 @@ let cppPreviewAoTracer = null;
 let aoWorkerPool = null;
 let aoWorkerReady = false;
 let aoCameraController = null;
+let aoDiag = null;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -61,6 +62,7 @@ function syncAllTracersWithTextures() {
     if (!window.TextureManager) return;
     if (cppAoTracer) window.TextureManager.syncTracer(cppAoTracer);
     if (cppPreviewAoTracer) window.TextureManager.syncTracer(cppPreviewAoTracer);
+    if (aoDiag) aoDiag.syncTextures();
 }
 
 function syncAllTracersEnvParamsOnly() {
@@ -208,16 +210,28 @@ function executeInteractivePreview() {
     if (!cppAoTracer) return;
     stopProgressiveRender();
 
-    const preview = ensurePreviewResources(currentPreviewScale);
     const fovValue = parseFloat(fovInput.value);
     fovLabel.innerText = fovValue.toFixed(2);
     if (bgColorLabel) bgColorLabel.innerText = bgColorInput.value;
 
+    const camera = aoCameraController ? aoCameraController.getCamera() : null;
+    aoDiag?.markSceneDirty();
+
+    if (aoDiag && aoDiag.getAovChannel() > 0) {
+        const aovRes = aoDiag.presentAovIfActive(fovValue, camera, buildWasmSceneVectors);
+        if (aovRes) {
+            timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const preview = ensurePreviewResources(currentPreviewScale);
     const backgroundColor = hexToVec3f(bgColorInput.value);
     const { spheresVector, meshesVector, lightsVector } = buildWasmSceneVectors();
 
     const t0 = performance.now();
     aoCameraController?.applyToTracer(preview.tracer);
+    aoDiag?.applySamplingToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     applyAoParamsToTracer(preview.tracer, 2);
@@ -258,11 +272,23 @@ function startProgressiveRender() {
 
     const effectiveGoalSpp = aoState.outputMode === 2 ? Math.min(desiredSpp, 4) : desiredSpp;
     const backgroundColor = hexToVec3f(bgColorInput.value);
+    const camera = aoCameraController ? aoCameraController.getCamera() : null;
+    aoDiag?.markSceneDirty();
+
+    if (aoDiag && aoDiag.getAovChannel() > 0) {
+        const aovRes = aoDiag.presentAovIfActive(fovValue, camera, buildWasmSceneVectors);
+        if (aovRes) {
+            if (sppProgressBar) sppProgressBar.style.width = '100%';
+            timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const samplingConfig = aoDiag ? aoDiag.getSamplingConfig() : { useQmc: true };
 
     if (aoWorkerReady && aoWorkerPool && window.RenderWorkerPool) {
         const sceneData = window.RenderWorkerPool.serializeSceneObjects(aoSceneObjects);
         const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(aoSceneObjects);
-        const camera = aoCameraController ? aoCameraController.getCamera() : null;
         const useAnyHit = aoState.falloffPower <= 1e-4 ? aoState.useAnyHit : false;
 
         aoWorkerPool.renderTiledFrame({
@@ -278,6 +304,7 @@ function startProgressiveRender() {
             fov: fovValue,
             bgColor: backgroundColor,
             stepIndex: 4,
+            samplingConfig,
             seed: 42,
             aoParams: {
                 maxDistance: aoState.maxDistance,
@@ -292,13 +319,24 @@ function startProgressiveRender() {
                 if (jobId !== activeJobId) return;
                 window.RenderWorkerPool.blitTileToContext(ctx, fullImgData, rgbaOut, WIDTH, x0, y0, x1, y1);
             },
-            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs, linearAccum }) => {
                 if (jobId !== activeJobId) return;
                 window.lastAoMetrics = metrics;
+                const isFinal = completedSpp >= goal;
+                const post = aoDiag?.cacheAndPostProcess({
+                    rgba: fullImgData.data,
+                    linearAccum,
+                    spp: completedSpp,
+                    fov: fovValue,
+                    camera,
+                    buildVectorsFn: buildWasmSceneVectors,
+                    applyDenoise: isFinal
+                });
                 const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
                 if (sppProgressBar) sppProgressBar.style.width = `${pct}%`;
                 const cfg = aoWorkerPool.getConfig();
-                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
+                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
             }
         }).catch((err) => {
             console.warn('AO WorkerPool fallback to main thread:', err);
@@ -309,6 +347,7 @@ function startProgressiveRender() {
     }
 
     aoCameraController?.applyToTracer(cppAoTracer);
+    aoDiag?.applySamplingToTracer(cppAoTracer);
     cppAoTracer.reset();
     cppAoTracer.setSeed(42);
     applyAoParamsToTracer(cppAoTracer);
@@ -370,6 +409,14 @@ function startProgressiveRender() {
         } else {
             progressiveRafId = null;
             freeActiveJobVectors();
+            aoDiag?.cacheAndPostProcess({
+                rgba: fullImgData.data,
+                spp: updatedSpp,
+                fov: fovValue,
+                camera,
+                buildVectorsFn: buildWasmSceneVectors,
+                applyDenoise: true
+            });
         }
     }
 
@@ -385,8 +432,10 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearAoWasmSphereCache();
     aoSceneObjects = cloneAoSceneObjects(preset.objects);
     selectedObjectId = null;
+    aoCameraController?.setDefaultFov(preset.fov, true);
     aoCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
+    if (fovLabel) fovLabel.innerText = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
     if (preset.maxDistance !== undefined) {
@@ -692,6 +741,39 @@ window.Module = {
         try {
             cppAoTracer = new Module.AmbientOcclusionTracer(WIDTH, HEIGHT);
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
+
+            if (window.StudioDiagnostics && !aoDiag) {
+                aoDiag = window.StudioDiagnostics.createController({
+                    width: WIDTH,
+                    height: HEIGHT,
+                    canvas,
+                    ctx,
+                    aovSelect: document.getElementById('param-aov-mode'),
+                    denoiseCheckbox: document.getElementById('param-denoise-toggle'),
+                    qmcCheckbox: document.getElementById('param-qmc-toggle'),
+                    statusBadge: document.getElementById('diag-status-badge'),
+                    onAovChange: (channel) => {
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = aoCameraController ? aoCameraController.getCamera() : null;
+                        if (channel > 0) {
+                            stopProgressiveRender();
+                            aoDiag.presentAovIfActive(fovVal, cam, buildWasmSceneVectors);
+                        } else {
+                            const restored = aoDiag.refreshDisplayFromCache(fovVal, cam, buildWasmSceneVectors);
+                            if (!restored) triggerRender();
+                        }
+                    },
+                    onDenoiseChange: () => {
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = aoCameraController ? aoCameraController.getCamera() : null;
+                        const updated = aoDiag.refreshDisplayFromCache(fovVal, cam, buildWasmSceneVectors);
+                        if (!updated) triggerRender();
+                    },
+                    onSamplingChange: () => triggerRender()
+                });
+                aoDiag.initWasm(Module);
+            }
+
             syncAllTracersWithTextures();
             syncAoControlsFromState();
 
@@ -700,7 +782,28 @@ window.Module = {
                     canvas,
                     defaultPosition: { x: 0, y: 0, z: 0 },
                     defaultTarget: { x: 0, y: 0, z: -12 },
-                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                    fovInput,
+                    fovLabel,
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive }),
+                    onFovChange: (_fov, interactive) => triggerRender({ interactive }),
+                    onPickObject: ({ normX, normY }) => {
+                        if (!aoDiag) return null;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = aoCameraController.getCamera();
+                        const picked = aoDiag.pickObject(normX, normY, fovVal, cam, aoSceneObjects, buildWasmSceneVectors);
+                        if (picked && picked.obj) {
+                            if (selectedObjectId !== picked.obj.id) {
+                                selectedObjectId = picked.obj.id;
+                                renderOutliner();
+                                renderInspector();
+                            }
+                            return picked;
+                        }
+                        return null;
+                    },
+                    onDragObject: ({ interactive }) => {
+                        triggerRender({ interactive });
+                    }
                 });
             }
 

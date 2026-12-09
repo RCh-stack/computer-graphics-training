@@ -3,6 +3,7 @@ let cppPreviewPathTracer = null;
 let ptWorkerPool = null;
 let ptWorkerReady = false;
 let ptCameraController = null;
+let ptDiag = null;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -50,6 +51,7 @@ function syncAllTracersWithTextures() {
     if (!window.TextureManager) return;
     if (cppPathTracer) window.TextureManager.syncTracer(cppPathTracer);
     if (cppPreviewPathTracer) window.TextureManager.syncTracer(cppPreviewPathTracer);
+    if (ptDiag) ptDiag.syncTextures();
 }
 
 function syncAllTracersEnvParamsOnly() {
@@ -170,17 +172,29 @@ function executeInteractivePreview() {
     if (!cppPathTracer) return;
     stopProgressiveRender();
 
-    const preview = ensurePreviewResources(currentPreviewScale);
     const fovValue = parseFloat(fovInput.value);
     fovLabel.innerText = fovValue.toFixed(2);
     if (bgColorLabel) bgColorLabel.innerText = bgColorInput.value;
 
+    const camera = ptCameraController ? ptCameraController.getCamera() : null;
+    ptDiag?.markSceneDirty();
+
+    if (ptDiag && ptDiag.getAovChannel() > 0) {
+        const aovRes = ptDiag.presentAovIfActive(fovValue, camera, buildWasmSceneVectors);
+        if (aovRes) {
+            timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const preview = ensurePreviewResources(currentPreviewScale);
     const backgroundColor = hexToVec3f(bgColorInput.value);
     const { spheresVector, meshesVector, lightsVector } = buildWasmSceneVectors();
     const previewStep = Math.min(currentStepIndex, 1);
 
     const t0 = performance.now();
     ptCameraController?.applyToTracer(preview.tracer);
+    ptDiag?.applySamplingToTracer(preview.tracer);
     preview.tracer.reset();
     preview.tracer.setSeed(42);
     preview.tracer.renderPassWithMeshes(1, fovValue, backgroundColor, previewStep, spheresVector, meshesVector, lightsVector);
@@ -220,11 +234,23 @@ function startProgressiveRender() {
 
     const effectiveGoalSpp = currentStepIndex === 0 ? Math.min(desiredSpp, 4) : desiredSpp;
     const backgroundColor = hexToVec3f(bgColorInput.value);
+    const camera = ptCameraController ? ptCameraController.getCamera() : null;
+    ptDiag?.markSceneDirty();
+
+    if (ptDiag && ptDiag.getAovChannel() > 0) {
+        const aovRes = ptDiag.presentAovIfActive(fovValue, camera, buildWasmSceneVectors);
+        if (aovRes) {
+            if (sppProgressBar) sppProgressBar.style.width = '100%';
+            timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            return;
+        }
+    }
+
+    const samplingConfig = ptDiag ? ptDiag.getSamplingConfig() : { useQmc: true, useMis: true };
 
     if (ptWorkerReady && ptWorkerPool && window.RenderWorkerPool) {
         const sceneData = window.RenderWorkerPool.serializeSceneObjects(ptSceneObjects);
         const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(ptSceneObjects);
-        const camera = ptCameraController ? ptCameraController.getCamera() : null;
 
         ptWorkerPool.renderTiledFrame({
             algo: 'pt',
@@ -239,18 +265,30 @@ function startProgressiveRender() {
             fov: fovValue,
             bgColor: backgroundColor,
             stepIndex: currentStepIndex,
+            samplingConfig,
             seed: 42,
             onTile: ({ x0, y0, x1, y1, rgbaOut }) => {
                 if (jobId !== activeJobId) return;
                 window.RenderWorkerPool.blitTileToContext(ctx, fullImgData, rgbaOut, WIDTH, x0, y0, x1, y1);
             },
-            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs }) => {
+            onPassComplete: ({ completedSpp, targetSpp: goal, metrics, wallTimeMs, linearAccum }) => {
                 if (jobId !== activeJobId) return;
                 window.lastPtMetrics = metrics;
+                const isFinal = completedSpp >= goal;
+                const post = ptDiag?.cacheAndPostProcess({
+                    rgba: fullImgData.data,
+                    linearAccum,
+                    spp: completedSpp,
+                    fov: fovValue,
+                    camera,
+                    buildVectorsFn: buildWasmSceneVectors,
+                    applyDenoise: isFinal
+                });
                 const pct = Math.min(100, Math.round((completedSpp / goal) * 100));
                 if (sppProgressBar) sppProgressBar.style.width = `${pct}%`;
                 const cfg = ptWorkerPool.getConfig();
-                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | Время: ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
+                timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
             }
         }).catch((err) => {
             console.warn('PT WorkerPool fallback to main thread:', err);
@@ -261,6 +299,7 @@ function startProgressiveRender() {
     }
 
     ptCameraController?.applyToTracer(cppPathTracer);
+    ptDiag?.applySamplingToTracer(cppPathTracer);
     cppPathTracer.reset();
     cppPathTracer.setSeed(42);
 
@@ -321,6 +360,14 @@ function startProgressiveRender() {
         } else {
             progressiveRafId = null;
             freeActiveJobVectors();
+            ptDiag?.cacheAndPostProcess({
+                rgba: fullImgData.data,
+                spp: updatedSpp,
+                fov: fovValue,
+                camera,
+                buildVectorsFn: buildWasmSceneVectors,
+                applyDenoise: true
+            });
         }
     }
 
@@ -336,8 +383,10 @@ scenePresetSelect?.addEventListener('change', (e) => {
     clearPtWasmSphereCache();
     ptSceneObjects = cloneSceneObjects(preset.objects);
     selectedObjectId = null;
+    ptCameraController?.setDefaultFov(preset.fov, true);
     ptCameraController?.reset(false);
     fovInput.value = preset.fov.toFixed(2);
+    if (fovLabel) fovLabel.innerText = preset.fov.toFixed(2);
     bgColorInput.value = preset.bgColor;
 
     renderOutliner();
@@ -587,6 +636,40 @@ window.Module = {
         try {
             cppPathTracer = new Module.PathTracer(WIDTH, HEIGHT);
             ensurePreviewResources(DEFAULT_PREVIEW_SCALE);
+
+            if (window.StudioDiagnostics && !ptDiag) {
+                ptDiag = window.StudioDiagnostics.createController({
+                    width: WIDTH,
+                    height: HEIGHT,
+                    canvas,
+                    ctx,
+                    aovSelect: document.getElementById('param-aov-mode'),
+                    denoiseCheckbox: document.getElementById('param-denoise-toggle'),
+                    qmcCheckbox: document.getElementById('param-qmc-toggle'),
+                    misCheckbox: document.getElementById('param-mis-toggle'),
+                    statusBadge: document.getElementById('diag-status-badge'),
+                    onAovChange: (channel) => {
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = ptCameraController ? ptCameraController.getCamera() : null;
+                        if (channel > 0) {
+                            stopProgressiveRender();
+                            ptDiag.presentAovIfActive(fovVal, cam, buildWasmSceneVectors);
+                        } else {
+                            const restored = ptDiag.refreshDisplayFromCache(fovVal, cam, buildWasmSceneVectors);
+                            if (!restored) triggerRender();
+                        }
+                    },
+                    onDenoiseChange: () => {
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = ptCameraController ? ptCameraController.getCamera() : null;
+                        const updated = ptDiag.refreshDisplayFromCache(fovVal, cam, buildWasmSceneVectors);
+                        if (!updated) triggerRender();
+                    },
+                    onSamplingChange: () => triggerRender()
+                });
+                ptDiag.initWasm(Module);
+            }
+
             syncAllTracersWithTextures();
 
             if (window.DemoCameraController && !ptCameraController) {
@@ -594,7 +677,28 @@ window.Module = {
                     canvas,
                     defaultPosition: { x: 0, y: 0, z: 0 },
                     defaultTarget: { x: 0, y: 0, z: -13 },
-                    onCameraChange: ({ interactive }) => triggerRender({ interactive })
+                    fovInput,
+                    fovLabel,
+                    onCameraChange: ({ interactive }) => triggerRender({ interactive }),
+                    onFovChange: (_fov, interactive) => triggerRender({ interactive }),
+                    onPickObject: ({ normX, normY }) => {
+                        if (!ptDiag) return null;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = ptCameraController.getCamera();
+                        const picked = ptDiag.pickObject(normX, normY, fovVal, cam, ptSceneObjects, buildWasmSceneVectors);
+                        if (picked && picked.obj) {
+                            if (selectedObjectId !== picked.obj.id) {
+                                selectedObjectId = picked.obj.id;
+                                renderOutliner();
+                                renderInspector();
+                            }
+                            return picked;
+                        }
+                        return null;
+                    },
+                    onDragObject: ({ interactive }) => {
+                        triggerRender({ interactive });
+                    }
                 });
             }
 
