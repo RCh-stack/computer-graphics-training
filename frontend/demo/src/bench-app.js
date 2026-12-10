@@ -110,15 +110,18 @@ function updateModeAndHeadersUI() {
     const isQuad = mode === 'quad';
     const isPerf = mode === 'scaling' || mode === 'simd_compare';
     const isDenoiseQmc = mode === 'denoise_qmc';
+    const isBatch = mode === 'batch_suite';
 
     if (groupPairAlgos) {
-        groupPairAlgos.classList.toggle('hidden', isQuad || isPerf || isDenoiseQmc);
+        groupPairAlgos.classList.toggle('hidden', isQuad || isPerf || isDenoiseQmc || isBatch);
     }
 
     const groupPerfOptions = document.getElementById('group-perf-options');
     const groupScalingEngine = document.getElementById('group-scaling-engine');
+    const groupBatchOptions = document.getElementById('group-batch-options');
     if (groupPerfOptions) groupPerfOptions.classList.toggle('hidden', !isPerf);
     if (groupScalingEngine) groupScalingEngine.classList.toggle('hidden', mode !== 'scaling');
+    if (groupBatchOptions) groupBatchOptions.classList.toggle('hidden', !isBatch);
 
     if (canvasGrid) {
         canvasGrid.className = isQuad
@@ -192,6 +195,24 @@ function updateModeAndHeadersUI() {
         if (dotC) dotC.className = 'w-2 h-2 rounded-full bg-blue-500 shrink-0';
         if (titleC) titleC.innerText = 'Эталон Ground Truth (PT)';
         if (badgeC) badgeC.className = 'text-[11px] font-mono text-blue-500 font-bold shrink-0';
+
+        if (groupDrtLens) groupDrtLens.classList.add('hidden');
+        if (groupRtaoParams) groupRtaoParams.classList.add('hidden');
+        return;
+    }
+
+    if (isBatch) {
+        if (dotA) dotA.className = 'w-2 h-2 rounded-full bg-emerald-500 shrink-0';
+        if (titleA) titleA.innerText = 'Самый быстрый прогон пакета';
+        if (badgeA) badgeA.className = 'text-[11px] font-mono text-emerald-500 font-bold shrink-0';
+
+        if (dotB) dotB.className = 'w-2 h-2 rounded-full bg-blue-500 shrink-0';
+        if (titleB) titleB.innerText = 'Медианный прогон пакета';
+        if (badgeB) badgeB.className = 'text-[11px] font-mono text-blue-500 font-bold shrink-0';
+
+        if (dotC) dotC.className = 'w-2 h-2 rounded-full bg-amber-500 shrink-0';
+        if (titleC) titleC.innerText = 'Самый тяжёлый прогон пакета';
+        if (badgeC) badgeC.className = 'text-[11px] font-mono text-amber-500 font-bold shrink-0';
 
         if (groupDrtLens) groupDrtLens.classList.add('hidden');
         if (groupRtaoParams) groupRtaoParams.classList.add('hidden');
@@ -492,11 +513,12 @@ function computeImageComparison(bufA, bufB, width, height, renderHeatmap = true)
     const mse = sumSqErr / pixelCount;
     const rmse = Math.sqrt(mse);
     const psnr = mse > 1e-10 ? 10.0 * Math.log10(1.0 / mse) : 99.9;
+    const ssim = window.BenchAnalytics ? window.BenchAnalytics.computeSSIM(bufA, bufB, width, height) : 1.0;
     const globalEnergyDiffPct = lumSumA > 1e-6
         ? ((lumSumB - lumSumA) / lumSumA) * 100.0
         : 0.0;
 
-    return { rmse, psnr, globalEnergyDiffPct, diffRgba };
+    return { rmse, psnr, ssim, globalEnergyDiffPct, diffRgba };
 }
 
 function computeAabbStats(metrics, scene) {
@@ -601,10 +623,10 @@ function updateSummaryUI(mA, mB, algoA, algoB, quality, isConvergenceRef = false
     document.getElementById('kpi-throughput-sub').innerText = `${algoA.shortName} vs ${algoB.shortName}`;
     document.getElementById('kpi-ray-cost').innerText = `${rayCostA.toFixed(2)} / ${rayCostB.toFixed(2)}`;
 
-    document.getElementById('kpi-quality-title').innerText = 'Качество / Сходство (PSNR & RMSE)';
-    document.getElementById('kpi-quality').innerText = `${quality.psnr.toFixed(2)} дБ`;
+    document.getElementById('kpi-quality-title').innerText = 'Качество / Сходство (PSNR & SSIM)';
+    document.getElementById('kpi-quality').innerText = `${quality.psnr.toFixed(2)} дБ · SSIM ${(quality.ssim ?? 1).toFixed(3)}`;
     document.getElementById('kpi-quality-sub').innerText = isConvergenceRef
-        ? `RMSE vs GT: ${quality.rmse.toFixed(4)}`
+        ? `RMSE vs GT: ${quality.rmse.toFixed(4)} | SSIM: ${(quality.ssim ?? 1).toFixed(4)}`
         : `RMSE (${algoB.shortName} vs ${algoA.shortName}): ${quality.rmse.toFixed(4)}`;
 
     const envLookupsA = mA.envLookups || 0;
@@ -624,7 +646,8 @@ function updateSummaryUI(mA, mB, algoA, algoB, quality, isConvergenceRef = false
         ["Выборки карты окружения (IBL)", `${envLookupsA.toLocaleString()} (${envPctA.toFixed(0)}%)`, `${envLookupsB.toLocaleString()} (${envPctB.toFixed(0)}%)`, envLookupsA > 0 ? `×${(envLookupsB / envLookupsA).toFixed(2)}` : "Отключен"],
         ["Проверок пересечения «луч–сфера»", Math.round(mA.intersectionTests).toLocaleString(), Math.round(mB.intersectionTests).toLocaleString(), `×${(mB.intersectionTests / Math.max(1, mA.intersectionTests)).toFixed(2)}`],
         ["Пропускная способность (MRays/s)", `${mRaysA.toFixed(2)}`, `${mRaysB.toFixed(2)}`, `${((mRaysB / Math.max(0.001, mRaysA)) * 100).toFixed(0)}% от ${algoA.shortName}`],
-        ["Разница световой энергии ΔE", "Базовый (0%)", `${quality.globalEnergyDiffPct >= 0 ? '+' : ''}${quality.globalEnergyDiffPct.toFixed(2)}%`, `Смещение яркости B к A`]
+        ["Разница световой энергии ΔE", "Базовый (0%)", `${quality.globalEnergyDiffPct >= 0 ? '+' : ''}${quality.globalEnergyDiffPct.toFixed(2)}%`, `Смещение яркости B к A`],
+        ["Перцептивное сходство (SSIM)", "Эталон (1.0000)", `${(quality.ssim ?? 1).toFixed(4)}`, `PSNR: ${quality.psnr.toFixed(2)} дБ | RMSE: ${quality.rmse.toFixed(4)}`]
     ];
 
     if (lastEnvImpact) {
@@ -681,6 +704,8 @@ function updateSummaryUI(mA, mB, algoA, algoB, quality, isConvergenceRef = false
         </tr>
     `).join('');
 
+    window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
+    window.BenchAnalytics?.attachKpiTooltips();
     drawRaysBarChart(mA, mB, algoA, algoB);
 }
 
@@ -736,9 +761,9 @@ function updateQuadSummaryUI(quad) {
 
     document.getElementById('kpi-ray-cost').innerText = `${costRt.toFixed(1)} / ${costDrt.toFixed(1)} / ${costPt.toFixed(1)} / ${costAo.toFixed(1)}`;
 
-    document.getElementById('kpi-quality-title').innerText = 'Сходство с RT (PSNR дБ)';
+    document.getElementById('kpi-quality-title').innerText = 'Сходство с RT (PSNR дБ / SSIM)';
     document.getElementById('kpi-quality').innerText = `${cmpDrtVsRt.psnr.toFixed(1)} / ${cmpPtVsRt.psnr.toFixed(1)} / ${cmpAoVsRt.psnr.toFixed(1)} дБ`;
-    document.getElementById('kpi-quality-sub').innerText = `RMSE: DRT ${cmpDrtVsRt.rmse.toFixed(3)} | PT ${cmpPtVsRt.rmse.toFixed(3)} | AO ${cmpAoVsRt.rmse.toFixed(3)}`;
+    document.getElementById('kpi-quality-sub').innerText = `SSIM: DRT ${(cmpDrtVsRt.ssim ?? 1).toFixed(3)} | PT ${(cmpPtVsRt.ssim ?? 1).toFixed(3)} | AO ${(cmpAoVsRt.ssim ?? 1).toFixed(3)}`;
 
     const envRt = rt.envLookups || 0;
     const envDrt = drt.envLookups || 0;
@@ -892,6 +917,15 @@ function updateQuadSummaryUI(quad) {
         );
     }
 
+    rows.push([
+        "Перцептивное сходство (SSIM к RT)",
+        "1.0000 (База)",
+        `${(cmpDrtVsRt.ssim ?? 1).toFixed(4)}`,
+        `${(cmpPtVsRt.ssim ?? 1).toFixed(4)}`,
+        `${(cmpAoVsRt.ssim ?? 1).toFixed(4)}`,
+        "Структурное сходство (0..1)"
+    ]);
+
     tbody.innerHTML = rows.map(r => `
         <tr class="hover:bg-[var(--bg-elevated)] transition">
             <td class="py-2 px-3 font-sans font-medium text-[var(--text-main)]">${r[0]}</td>
@@ -903,6 +937,8 @@ function updateQuadSummaryUI(quad) {
         </tr>
     `).join('');
 
+    window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
+    window.BenchAnalytics?.attachKpiTooltips();
     drawRaysBarChartQuad(rt, drt, pt, ao);
     drawQuadTimeChart(rt, drt, pt, ao);
 }
@@ -916,12 +952,24 @@ function getThemeColors() {
     };
 }
 
+function prepBenchChart(canvas) {
+    if (window.BenchAnalytics?.prepareCrispCanvas) {
+        return window.BenchAnalytics.prepareCrispCanvas(canvas, 560, 230);
+    }
+    if (!canvas) return null;
+    return { ctx: canvas.getContext('2d'), w: canvas.width, h: canvas.height };
+}
+
 function drawRaysBarChart(mA, mB, algoA, algoB) {
-    if (!chartRaysCanvas) return;
-    const ctx = chartRaysCanvas.getContext('2d');
-    const w = chartRaysCanvas.width;
-    const h = chartRaysCanvas.height;
+    const prep = prepBenchChart(chartRaysCanvas);
+    if (!prep) return;
+    const { ctx, w, h } = prep;
     const theme = getThemeColors();
+
+    const raysTitle = document.getElementById('chart-rays-title');
+    const raysSub = document.getElementById('chart-rays-subtitle');
+    if (raysTitle) raysTitle.innerText = 'Структура трафика лучей (Primary / Shadow / Secondary & AO)';
+    if (raysSub) raysSub.innerText = 'Линейная шкала';
 
     ctx.clearRect(0, 0, w, h);
 
@@ -1000,11 +1048,15 @@ function drawRaysBarChart(mA, mB, algoA, algoB) {
 }
 
 function drawRaysBarChartQuad(rt, drt, pt, ao) {
-    if (!chartRaysCanvas) return;
-    const ctx = chartRaysCanvas.getContext('2d');
-    const w = chartRaysCanvas.width;
-    const h = chartRaysCanvas.height;
+    const prep = prepBenchChart(chartRaysCanvas);
+    if (!prep) return;
+    const { ctx, w, h } = prep;
     const theme = getThemeColors();
+
+    const raysTitle = document.getElementById('chart-rays-title');
+    const raysSub = document.getElementById('chart-rays-subtitle');
+    if (raysTitle) raysTitle.innerText = 'Структура трафика лучей (Primary / Shadow / Secondary & AO)';
+    if (raysSub) raysSub.innerText = 'Линейная шкала';
 
     ctx.clearRect(0, 0, w, h);
 
@@ -1091,10 +1143,9 @@ function drawRaysBarChartQuad(rt, drt, pt, ao) {
 }
 
 function drawQuadTimeChart(rt, drt, pt, ao) {
-    if (!chartConvCanvas) return;
-    const ctx = chartConvCanvas.getContext('2d');
-    const w = chartConvCanvas.width;
-    const h = chartConvCanvas.height;
+    const prep = prepBenchChart(chartConvCanvas);
+    if (!prep) return;
+    const { ctx, w, h } = prep;
     const theme = getThemeColors();
 
     const titleEl = document.getElementById('chart-conv-title');
@@ -1168,10 +1219,9 @@ function drawQuadTimeChart(rt, drt, pt, ao) {
 }
 
 function drawConvergenceChart(seriesList) {
-    if (!chartConvCanvas) return;
-    const ctx = chartConvCanvas.getContext('2d');
-    const w = chartConvCanvas.width;
-    const h = chartConvCanvas.height;
+    const prep = prepBenchChart(chartConvCanvas);
+    if (!prep) return;
+    const { ctx, w, h } = prep;
     const theme = getThemeColors();
 
     const titleEl = document.getElementById('chart-conv-title');
@@ -1766,7 +1816,7 @@ async function startBenchmark() {
             await runQuadSweep();
         } else if (mode === 'convergence') {
             await runConvergenceSweep();
-        } else if (mode === 'scaling' || mode === 'simd_compare' || mode === 'denoise_qmc') {
+        } else if (mode === 'scaling' || mode === 'simd_compare' || mode === 'denoise_qmc' || mode === 'batch_suite') {
             const res = BENCH_RESOLUTIONS[resSelect.value] || BENCH_RESOLUTIONS['640x360'];
             const scene = BENCH_SCENES[sceneSelect.value];
             activeWidth = res.width;
@@ -1795,9 +1845,12 @@ async function startBenchmark() {
                 await window.BenchPerf?.runThreadScalingSweep(perfHelpers);
             } else if (mode === 'simd_compare') {
                 await window.BenchPerf?.runSimdComparisonSweep(perfHelpers);
-            } else {
+            } else if (mode === 'denoise_qmc') {
                 await window.BenchPerf?.runDenoiseQmcBenchmark(perfHelpers);
+            } else {
+                await window.BenchPerf?.runBatchSuite(perfHelpers);
             }
+            window.BenchAnalytics?.attachKpiTooltips();
         } else {
             await runStandardOrEqualTime(mode);
         }
@@ -1826,7 +1879,7 @@ function exportBenchmarkCsv() {
     const ao = getRtaoParams();
     const aoMeta = `R_max=${ao.maxDistance.toFixed(1)};AO_лучей=${ao.aoRaysPerHit};Выборка=${ao.samplingMode === 0 ? 'Cosine' : 'Uniform'};Falloff=${ao.falloffPower.toFixed(1)}`;
 
-    if ((lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc') && window.BenchPerf) {
+    if ((lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc' || lastRunMode === 'batch_suite') && window.BenchPerf) {
         if (window.BenchPerf.exportLastCsv(sceneName, activeWidth, activeHeight)) return;
     }
 
@@ -1847,10 +1900,10 @@ function exportBenchmarkCsv() {
             formatMetricCsvLine('Ray-Traced Ambient Occlusion', aoMetrics, aabbAo),
             '',
             'Фотометрическое сравнение с базовым Whitted RT',
-            'Сравниваемый алгоритм;Разница энергии ΔE (%);RMSE к RT;PSNR к RT (дБ)',
-            `Distribution Ray Tracing;${cmpDrtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpDrtVsRt.rmse.toFixed(5)};${cmpDrtVsRt.psnr.toFixed(2)}`,
-            `Path Tracing;${cmpPtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpPtVsRt.rmse.toFixed(5)};${cmpPtVsRt.psnr.toFixed(2)}`,
-            `Ray-Traced Ambient Occlusion;${cmpAoVsRt.globalEnergyDiffPct.toFixed(2)};${cmpAoVsRt.rmse.toFixed(5)};${cmpAoVsRt.psnr.toFixed(2)}`
+            'Сравниваемый алгоритм;Разница энергии ΔE (%);RMSE к RT;PSNR к RT (дБ);SSIM к RT',
+            `Distribution Ray Tracing;${cmpDrtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpDrtVsRt.rmse.toFixed(5)};${cmpDrtVsRt.psnr.toFixed(2)};${(cmpDrtVsRt.ssim ?? 1).toFixed(4)}`,
+            `Path Tracing;${cmpPtVsRt.globalEnergyDiffPct.toFixed(2)};${cmpPtVsRt.rmse.toFixed(5)};${cmpPtVsRt.psnr.toFixed(2)};${(cmpPtVsRt.ssim ?? 1).toFixed(4)}`,
+            `Ray-Traced Ambient Occlusion;${cmpAoVsRt.globalEnergyDiffPct.toFixed(2)};${cmpAoVsRt.rmse.toFixed(5)};${cmpAoVsRt.psnr.toFixed(2)};${(cmpAoVsRt.ssim ?? 1).toFixed(4)}`
         ];
 
         if (envImpact) {
@@ -2133,7 +2186,7 @@ modeSelect.addEventListener('change', () => {
     modeHint.innerText = BENCH_MODE_HINTS[mode] || '';
     document.getElementById('group-standard-spp').classList.toggle(
         'hidden',
-        mode !== 'standard' && mode !== 'quad' && mode !== 'scaling' && mode !== 'simd_compare' && mode !== 'denoise_qmc'
+        mode !== 'standard' && mode !== 'quad' && mode !== 'scaling' && mode !== 'simd_compare' && mode !== 'denoise_qmc' && mode !== 'batch_suite'
     );
     document.getElementById('group-equal-time').classList.toggle('hidden', mode !== 'equal_time');
     document.getElementById('group-convergence').classList.toggle('hidden', mode !== 'convergence' && mode !== 'denoise_qmc');
@@ -2168,21 +2221,74 @@ btnStop.addEventListener('click', () => {
 });
 btnExportCsv.addEventListener('click', exportBenchmarkCsv);
 
-document.getElementById('theme-toggle')?.addEventListener('click', () => {
-    setTimeout(() => {
-        if (lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc') {
-            window.BenchPerf?.redrawLastCharts();
-        } else if (lastRunMode === 'quad' && lastQuadData) {
-            drawRaysBarChartQuad(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
-            drawQuadTimeChart(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
-        } else {
-            if (lastMetricsA && lastMetricsB) {
-                drawRaysBarChart(lastMetricsA, lastMetricsB, lastAlgoA, lastAlgoB);
-            }
-            drawConvergenceChart(convergenceSeries);
+function redrawAllActiveBenchCharts() {
+    if (lastRunMode === 'scaling' || lastRunMode === 'simd_compare' || lastRunMode === 'denoise_qmc' || lastRunMode === 'batch_suite') {
+        window.BenchPerf?.redrawLastCharts();
+    } else if (lastRunMode === 'quad' && lastQuadData) {
+        drawRaysBarChartQuad(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
+        drawQuadTimeChart(lastQuadData.rt, lastQuadData.drt, lastQuadData.pt, lastQuadData.ao);
+    } else {
+        if (lastMetricsA && lastMetricsB) {
+            drawRaysBarChart(lastMetricsA, lastMetricsB, lastAlgoA, lastAlgoB);
         }
-    }, 30);
+        drawConvergenceChart(convergenceSeries);
+    }
+}
+
+document.getElementById('theme-toggle')?.addEventListener('click', () => {
+    setTimeout(redrawAllActiveBenchCharts, 30);
 });
+
+// Crisp HiDPI chart re-render on viewport resize
+let chartResizeTimer = null;
+const scheduleChartRedraw = () => {
+    if (chartResizeTimer) clearTimeout(chartResizeTimer);
+    chartResizeTimer = setTimeout(() => {
+        chartResizeTimer = null;
+        redrawAllActiveBenchCharts();
+    }, 80);
+};
+window.addEventListener('resize', scheduleChartRedraw);
+if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(scheduleChartRedraw);
+    if (chartRaysCanvas?.parentElement) ro.observe(chartRaysCanvas.parentElement);
+    if (chartConvCanvas?.parentElement) ro.observe(chartConvCanvas.parentElement);
+}
+
+// Analytics buttons: Help glossary, Split-View + Loupe, PNG / Markdown / LaTeX exports
+document.getElementById('btn-metrics-help')?.addEventListener('click', () => {
+    window.BenchAnalytics?.openHelpModal();
+});
+document.getElementById('btn-open-splitview')?.addEventListener('click', () => {
+    window.BenchAnalytics?.openSplitView();
+});
+document.getElementById('btn-export-collage')?.addEventListener('click', () => {
+    window.BenchAnalytics?.downloadAllCanvasesCollage(`benchlab_${lastRunMode}_${sceneSelect.value}_${activeWidth}x${activeHeight}.png`);
+});
+document.getElementById('btn-copy-md')?.addEventListener('click', () => {
+    window.BenchAnalytics?.copyTableAsMarkdown();
+});
+document.getElementById('btn-copy-latex')?.addEventListener('click', () => {
+    const scName = BENCH_SCENES[sceneSelect.value]?.name || sceneSelect.value;
+    window.BenchAnalytics?.copyTableAsLatex(`BenchLab (${lastRunMode}): ${scName} (${activeWidth}×${activeHeight})`);
+});
+document.getElementById('btn-save-chart-rays')?.addEventListener('click', () => {
+    window.BenchAnalytics?.downloadCanvasPng(chartRaysCanvas, `benchlab_chart_left_${lastRunMode}.png`, true);
+});
+document.getElementById('btn-save-chart-conv')?.addEventListener('click', () => {
+    window.BenchAnalytics?.downloadCanvasPng(chartConvCanvas, `benchlab_chart_right_${lastRunMode}.png`, true);
+});
+
+// Double-click any rendered canvas to open Split-View with it
+[canvasA, canvasB, canvasDiff, canvasD].forEach((c) => {
+    if (!c) return;
+    c.style.cursor = 'zoom-in';
+    c.title = 'Двойной клик: открыть шторку (Split-View) и 4×-лупу';
+    c.addEventListener('dblclick', () => {
+        window.BenchAnalytics?.openSplitView(c.id);
+    });
+});
+window.BenchAnalytics?.attachKpiTooltips();
 
 window.Module = {
     onRuntimeInitialized: function() {

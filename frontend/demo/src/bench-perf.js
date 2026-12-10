@@ -70,8 +70,17 @@ window.BenchPerf = (() => {
         const mse = mseSum / Math.max(1, pixels);
         const rmse = Math.sqrt(mse);
         const psnr = mse <= 1e-10 ? Infinity : 10 * Math.log10(1.0 / mse);
+        const ssim = window.BenchAnalytics ? window.BenchAnalytics.computeSSIM(rgbaA, rgbaB, width, height) : 1.0;
         const energyDiffPct = sumA > 1e-6 ? ((sumB - sumA) / sumA) * 100 : 0;
-        return { diffRgba, rmse, psnr, energyDiffPct };
+        return { diffRgba, rmse, psnr, ssim, energyDiffPct };
+    }
+
+    function prepChart(canvas) {
+        if (window.BenchAnalytics?.prepareCrispCanvas) {
+            return window.BenchAnalytics.prepareCrispCanvas(canvas, 560, 230);
+        }
+        if (!canvas) return null;
+        return { ctx: canvas.getContext('2d'), w: canvas.width, h: canvas.height };
     }
 
     function cancelActivePool() {
@@ -86,9 +95,9 @@ window.BenchPerf = (() => {
         const colors = getThemeChartColors();
 
         if (cLeft && rows.length > 0) {
-            const ctx = cLeft.getContext('2d');
-            const w = cLeft.width;
-            const h = cLeft.height;
+            const p = prepChart(cLeft);
+            if (!p) return;
+            const { ctx, w, h } = p;
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colors.bg;
             ctx.fillRect(0, 0, w, h);
@@ -136,9 +145,9 @@ window.BenchPerf = (() => {
         }
 
         if (cRight && rows.length > 0) {
-            const ctx = cRight.getContext('2d');
-            const w = cRight.width;
-            const h = cRight.height;
+            const p = prepChart(cRight);
+            if (!p) return;
+            const { ctx, w, h } = p;
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colors.bg;
             ctx.fillRect(0, 0, w, h);
@@ -222,9 +231,9 @@ window.BenchPerf = (() => {
 
         const drawPairBar = (canvas, values, unit, palette) => {
             if (!canvas) return;
-            const ctx = canvas.getContext('2d');
-            const w = canvas.width;
-            const h = canvas.height;
+            const p = prepChart(canvas);
+            if (!p) return;
+            const { ctx, w, h } = p;
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colors.bg;
             ctx.fillRect(0, 0, w, h);
@@ -437,10 +446,15 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3 text-[var(--text-muted)]">${Math.round(r.totalRays).toLocaleString()}</td>
                 </tr>
             `).join('');
+            window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
         }
 
         const convTitle = document.getElementById('chart-conv-title');
         const convSub = document.getElementById('chart-conv-subtitle');
+        const raysTitle = document.getElementById('chart-rays-title');
+        const raysSub = document.getElementById('chart-rays-subtitle');
+        if (raysTitle) raysTitle.innerText = 'Время рендера по числу потоков T_p (мс)';
+        if (raysSub) raysSub.innerText = `Web Workers · ${tileSize}×${tileSize}`;
         if (convTitle) convTitle.innerText = 'Кривая ускорения Sp = T1 / Tp (Web Workers)';
         if (convSub) convSub.innerText = `${BENCH_ALGORITHMS[algoKey]?.shortName || algoKey} · ${effectiveSpp} SPP · ${engineMode.toUpperCase()}`;
 
@@ -543,9 +557,9 @@ window.BenchPerf = (() => {
         document.getElementById('kpi-ray-cost').innerText = `${aabbPerSecSimd} M/s`;
         document.getElementById('kpi-ray-cost-sub').innerText = `AABB-тестов/с (BVH SIMD 128-bit)`;
 
-        document.getElementById('kpi-quality-title').innerText = 'Точность Scalar vs SIMD';
+        document.getElementById('kpi-quality-title').innerText = 'Точность Scalar vs SIMD (PSNR & SSIM)';
         document.getElementById('kpi-quality').innerText = Number.isFinite(cmp.psnr) ? `${cmp.psnr.toFixed(1)} дБ` : '∞ дБ';
-        document.getElementById('kpi-quality-sub').innerText = `RMSE: ${cmp.rmse.toFixed(5)} | ΔE: ${cmp.energyDiffPct.toFixed(2)}%`;
+        document.getElementById('kpi-quality-sub').innerText = `SSIM: ${cmp.ssim.toFixed(4)} | RMSE: ${cmp.rmse.toFixed(5)}`;
 
         const thead = document.getElementById('metrics-table-head');
         const tbody = document.getElementById('metrics-table-body');
@@ -591,11 +605,22 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3">${Math.round(simdRes.metrics.triangleTests).toLocaleString()}</td>
                     <td class="py-2 px-3 text-[var(--text-muted)]">—</td>
                 </tr>
+                <tr>
+                    <td class="py-2 px-3 font-sans font-semibold">Перцептивное сходство (SSIM)</td>
+                    <td class="py-2 px-3">База (1.0000)</td>
+                    <td class="py-2 px-3 text-emerald-500 font-bold">${cmp.ssim.toFixed(4)}</td>
+                    <td class="py-2 px-3 text-blue-500">PSNR: ${Number.isFinite(cmp.psnr) ? `${cmp.psnr.toFixed(1)} дБ` : '∞ дБ'}</td>
+                </tr>
             `;
+            window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
         }
 
         const convTitle = document.getElementById('chart-conv-title');
         const convSub = document.getElementById('chart-conv-subtitle');
+        const raysTitle = document.getElementById('chart-rays-title');
+        const raysSub = document.getElementById('chart-rays-subtitle');
+        if (raysTitle) raysTitle.innerText = 'Время рендера: Scalar vs SIMD (мс)';
+        if (raysSub) raysSub.innerText = `${effectiveThreads}T · ${effectiveSpp} SPP`;
         if (convTitle) convTitle.innerText = 'Пропускная способность: Scalar vs SIMD (MRays/s)';
         if (convSub) convSub.innerText = `${BENCH_ALGORITHMS[algoKey]?.shortName || algoKey} · ${effectiveThreads}T · ${effectiveSpp} SPP`;
 
@@ -612,9 +637,9 @@ window.BenchPerf = (() => {
         const colors = getThemeChartColors();
 
         if (cLeft) {
-            const ctx = cLeft.getContext('2d');
-            const w = cLeft.width;
-            const h = cLeft.height;
+            const p = prepChart(cLeft);
+            if (p) {
+            const { ctx, w, h } = p;
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colors.bg;
             ctx.fillRect(0, 0, w, h);
@@ -663,12 +688,13 @@ window.BenchPerf = (() => {
                 ctx.font = '10px ui-monospace, monospace';
                 ctx.fillText(item.label, x + barW / 2, h - 12);
             });
+            }
         }
 
         if (cRight) {
-            const ctx = cRight.getContext('2d');
-            const w = cRight.width;
-            const h = cRight.height;
+            const p = prepChart(cRight);
+            if (p) {
+            const { ctx, w, h } = p;
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colors.bg;
             ctx.fillRect(0, 0, w, h);
@@ -716,6 +742,7 @@ window.BenchPerf = (() => {
                 ctx.font = '10px ui-monospace, monospace';
                 ctx.fillText(item.label, x + barW / 2, h - 12);
             });
+            }
         }
     }
 
@@ -838,9 +865,9 @@ window.BenchPerf = (() => {
         document.getElementById('kpi-ray-cost').innerText = `${(gbufferMs + denoiseMs).toFixed(1)} мс`;
         document.getElementById('kpi-ray-cost-sub').innerText = `G-Buffer (${gbufferMs.toFixed(1)} мс) + À-Trous 3 итер. (${denoiseMs.toFixed(1)} мс)`;
 
-        document.getElementById('kpi-quality-title').innerText = 'RMSE vs Ground Truth';
-        document.getElementById('kpi-quality').innerText = `${cmpDenoised.rmse.toFixed(4)}`;
-        document.getElementById('kpi-quality-sub').innerText = `Снижение шума: ${cmpPrng.rmse.toFixed(4)} → ${cmpDenoised.rmse.toFixed(4)} (−${Math.max(0, (1 - cmpDenoised.rmse / Math.max(1e-6, cmpPrng.rmse)) * 100).toFixed(1)}%)`;
+        document.getElementById('kpi-quality-title').innerText = 'SSIM & RMSE vs Ground Truth';
+        document.getElementById('kpi-quality').innerText = `SSIM ${cmpDenoised.ssim.toFixed(4)}`;
+        document.getElementById('kpi-quality-sub').innerText = `PRNG ${cmpPrng.ssim.toFixed(3)} → À-Trous ${cmpDenoised.ssim.toFixed(3)} | RMSE ${cmpDenoised.rmse.toFixed(4)}`;
 
         const thead = document.getElementById('metrics-table-head');
         const tbody = document.getElementById('metrics-table-body');
@@ -851,6 +878,7 @@ window.BenchPerf = (() => {
                     <th class="py-2 px-3 text-amber-500">SPP</th>
                     <th class="py-2 px-3 text-blue-500">Время (мс)</th>
                     <th class="py-2 px-3 text-emerald-500">PSNR к GT (дБ)</th>
+                    <th class="py-2 px-3 text-pink-500">SSIM к GT</th>
                     <th class="py-2 px-3 text-violet-500">RMSE к GT</th>
                     <th class="py-2 px-3 text-cyan-500">Выигрыш</th>
                 </tr>
@@ -863,6 +891,7 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3">${lowSpp}</td>
                     <td class="py-2 px-3">${prngRes.wallTimeMs.toFixed(2)}</td>
                     <td class="py-2 px-3">${cmpPrng.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3">${cmpPrng.ssim.toFixed(4)}</td>
                     <td class="py-2 px-3">${cmpPrng.rmse.toFixed(5)}</td>
                     <td class="py-2 px-3 text-[var(--text-muted)]">База</td>
                 </tr>
@@ -871,6 +900,7 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3">${lowSpp}</td>
                     <td class="py-2 px-3">${qmcRes.wallTimeMs.toFixed(2)}</td>
                     <td class="py-2 px-3 font-bold">${cmpQmc.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3 font-bold">${cmpQmc.ssim.toFixed(4)}</td>
                     <td class="py-2 px-3">${cmpQmc.rmse.toFixed(5)}</td>
                     <td class="py-2 px-3 text-amber-500 font-bold">${qmcGainDb >= 0 ? '+' : ''}${qmcGainDb.toFixed(2)} дБ</td>
                 </tr>
@@ -879,6 +909,7 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3">${lowSpp}</td>
                     <td class="py-2 px-3 font-bold">${qmcTotalWithDenoiseMs.toFixed(2)}</td>
                     <td class="py-2 px-3 text-emerald-500 font-bold">${cmpDenoised.psnr.toFixed(2)} дБ</td>
+                    <td class="py-2 px-3 text-emerald-500 font-bold">${cmpDenoised.ssim.toFixed(4)}</td>
                     <td class="py-2 px-3 text-emerald-500 font-bold">${cmpDenoised.rmse.toFixed(5)}</td>
                     <td class="py-2 px-3 text-emerald-500 font-bold">${totalGainDb >= 0 ? '+' : ''}${totalGainDb.toFixed(2)} дБ · ${speedupVsGt.toFixed(1)}× к GT</td>
                 </tr>
@@ -887,14 +918,20 @@ window.BenchPerf = (() => {
                     <td class="py-2 px-3">${refSpp}</td>
                     <td class="py-2 px-3">${gtRes.wallTimeMs.toFixed(2)}</td>
                     <td class="py-2 px-3 text-blue-500">∞ (Эталон)</td>
+                    <td class="py-2 px-3 text-blue-500">1.0000</td>
                     <td class="py-2 px-3">0.00000</td>
                     <td class="py-2 px-3 text-[var(--text-muted)]">1.0×</td>
                 </tr>
             `;
+            window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
         }
 
         const convTitle = document.getElementById('chart-conv-title');
         const convSub = document.getElementById('chart-conv-subtitle');
+        const raysTitle = document.getElementById('chart-rays-title');
+        const raysSub = document.getElementById('chart-rays-subtitle');
+        if (raysTitle) raysTitle.innerText = 'Качество к Ground Truth: PSNR (дБ)';
+        if (raysSub) raysSub.innerText = `PRNG → QMC+MIS → À-Trous (${lowSpp} SPP)`;
         if (convTitle) convTitle.innerText = 'Время рендера: Low SPP + Денойзер vs Ground Truth';
         if (convSub) convSub.innerText = `${lowSpp} SPP vs ${refSpp} SPP (${maxThreads}T ${engineMode.toUpperCase()})`;
 
@@ -922,11 +959,311 @@ window.BenchPerf = (() => {
         return lastPerfData;
     }
 
+    function drawBatchCharts(batchData) {
+        const cLeft = document.getElementById('chart-rays');
+        const cRight = document.getElementById('chart-convergence');
+        const colors = getThemeChartColors();
+        const rows = batchData?.rows || [];
+        if (rows.length === 0) return;
+
+        const drawBars = (canvas, valueFn, unit, paletteFn) => {
+            const p = prepChart(canvas);
+            if (!p) return;
+            const { ctx, w, h } = p;
+            ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = colors.bg;
+            ctx.fillRect(0, 0, w, h);
+
+            const pad = { l: 58, r: 16, t: 22, b: 44 };
+            const plotW = w - pad.l - pad.r;
+            const plotH = h - pad.t - pad.b;
+            const vals = rows.map(valueFn);
+            const maxVal = Math.max(...vals, 0.1) * 1.18;
+
+            ctx.strokeStyle = colors.grid;
+            for (let g = 0; g <= 4; g++) {
+                const y = pad.t + (plotH * g) / 4;
+                ctx.beginPath();
+                ctx.moveTo(pad.l, y);
+                ctx.lineTo(w - pad.r, y);
+                ctx.stroke();
+                ctx.fillStyle = colors.muted;
+                ctx.font = '10px ui-monospace, monospace';
+                ctx.textAlign = 'right';
+                ctx.fillText(`${(maxVal * (1 - g / 4)).toFixed(maxVal >= 10 ? 0 : 1)} ${unit}`, pad.l - 6, y + 3);
+            }
+
+            const gap = Math.max(6, Math.min(14, Math.floor(plotW / (rows.length * 4))));
+            const barW = Math.max(12, (plotW - gap * (rows.length + 1)) / rows.length);
+            rows.forEach((row, idx) => {
+                const v = vals[idx];
+                const x = pad.l + gap + idx * (barW + gap);
+                const bh = Math.max(3, (v / maxVal) * plotH);
+                const y = pad.t + plotH - bh;
+                ctx.fillStyle = paletteFn(row, idx);
+                ctx.beginPath();
+                ctx.roundRect(x, y, barW, bh, [5, 5, 0, 0]);
+                ctx.fill();
+
+                ctx.fillStyle = colors.text;
+                ctx.font = 'bold 9.5px ui-monospace, monospace';
+                ctx.textAlign = 'center';
+                ctx.fillText(v >= 100 ? v.toFixed(0) : v.toFixed(1), x + barW / 2, Math.max(pad.t + 10, y - 4));
+
+                ctx.save();
+                ctx.translate(x + barW / 2, h - 8);
+                ctx.fillStyle = colors.muted;
+                ctx.font = '9px ui-monospace, monospace';
+                const shortLbl = row.shortLabel.length > 10 ? `${row.shortLabel.slice(0, 9)}…` : row.shortLabel;
+                ctx.fillText(shortLbl, 0, 0);
+                ctx.restore();
+            });
+        };
+
+        drawBars(cLeft, (r) => r.wallTimeMs, 'ms', (r) => r.color || '#3b82f6');
+        drawBars(cRight, (r) => r.mRaysPerSec, 'MR/s', () => '#10b981');
+    }
+
+    async function runBatchSuite(helpers) {
+        const {
+            scene, width, height, targetSpp, drtLens, aoParams,
+            ctxA, ctxB, ctxDiff, putRgbaToCanvas, setProgress, hexToVec3f, isCancelled
+        } = helpers;
+
+        if (!window.RenderWorkerPool) {
+            window.Toast?.error('Недоступно', 'Для пакетного прогона требуется RenderWorkerPool');
+            return null;
+        }
+
+        const matrixType = document.getElementById('bench-batch-matrix')?.value || 'scenes_core';
+        const batchAlgo = document.getElementById('bench-batch-algo')?.value || 'pt';
+        const maxThreads = window.RenderWorkerPool.getMaxWorkerCount();
+        const engineMode = window.RenderWorkerPool.supportsWasmSimd() ? 'simd' : 'scalar';
+        const baseSpp = Math.max(1, Math.min(64, targetSpp || 16));
+
+        const tasks = [];
+        if (matrixType === 'scenes_core' || matrixType === 'scenes_all') {
+            const keys = matrixType === 'scenes_all'
+                ? Object.keys(BENCH_SCENES)
+                : ['dof_glossy_bokeh', 'gi_soft_shadows', 'specular_glass', 'obj_duck_prism', 'obj_cornell', 'ao_crevices'];
+            const algos = batchAlgo === 'all' ? ['rt', 'drt', 'pt', 'ao'] : [batchAlgo];
+            for (const sk of keys) {
+                const sc = BENCH_SCENES[sk];
+                if (!sc) continue;
+                for (const ak of algos) {
+                    tasks.push({
+                        sceneKey: sk,
+                        sceneObj: sc,
+                        algoKey: ak,
+                        spp: ak === 'rt' ? 1 : baseSpp,
+                        useBvh: true,
+                        label: `${sc.name.split('(')[0].trim()} · ${BENCH_ALGORITHMS[ak]?.shortName || ak}`,
+                        shortLabel: batchAlgo === 'all' ? `${sk.slice(0, 4)}/${ak}` : sk.slice(0, 9),
+                        color: BENCH_ALGORITHMS[ak]?.hexColor || '#3b82f6'
+                    });
+                }
+            }
+        } else if (matrixType === 'bvh_matrix') {
+            const meshScenes = ['obj_duck_prism', 'obj_cornell', 'obj_highpoly_torus'];
+            const ak = batchAlgo === 'all' ? 'rt' : batchAlgo;
+            for (const sk of meshScenes) {
+                const sc = BENCH_SCENES[sk];
+                if (!sc) continue;
+                tasks.push({
+                    sceneKey: sk, sceneObj: sc, algoKey: ak,
+                    spp: ak === 'rt' ? 1 : Math.min(8, baseSpp),
+                    useBvh: true,
+                    label: `${sc.name.split(':')[1]?.trim() || sk} (BVH ON)`,
+                    shortLabel: `${sk.slice(4, 8)} ON`,
+                    color: '#10b981'
+                });
+                tasks.push({
+                    sceneKey: sk, sceneObj: sc, algoKey: ak,
+                    spp: ak === 'rt' ? 1 : Math.min(8, baseSpp),
+                    useBvh: false,
+                    label: `${sc.name.split(':')[1]?.trim() || sk} (BVH OFF)`,
+                    shortLabel: `${sk.slice(4, 8)} OFF`,
+                    color: '#f43f5e'
+                });
+            }
+        } else {
+            // spp_matrix on current scene
+            const ak = batchAlgo === 'all' || batchAlgo === 'rt' ? 'pt' : batchAlgo;
+            const sppGrid = [4, 8, 16, 32, 64];
+            for (const sppVal of sppGrid) {
+                tasks.push({
+                    sceneKey: 'current',
+                    sceneObj: scene,
+                    algoKey: ak,
+                    spp: sppVal,
+                    useBvh: true,
+                    label: `${BENCH_ALGORITHMS[ak]?.shortName || ak} · ${sppVal} SPP`,
+                    shortLabel: `${sppVal} SPP`,
+                    color: BENCH_ALGORITHMS[ak]?.hexColor || '#f59e0b'
+                });
+            }
+        }
+
+        const pool = window.RenderWorkerPool.createPool({
+            workerCount: maxThreads,
+            engineMode
+        });
+        activePool = pool;
+
+        const rows = [];
+        const capturedFrames = [];
+
+        try {
+            await pool.ensureReady();
+            for (let i = 0; i < tasks.length; i++) {
+                if (isCancelled()) return null;
+                const t = tasks[i];
+                const pct = Math.round((i / Math.max(1, tasks.length)) * 95);
+                setProgress(pct, `Пакет [${i + 1}/${tasks.length}]: ${t.label}...`);
+
+                const sceneData = window.RenderWorkerPool.serializeSceneObjects(t.sceneObj.objects, { useBvh: t.useBvh });
+                const { envMap, textures } = window.RenderWorkerPool.snapshotTextureManager(t.sceneObj.objects);
+                const bgColor = hexToVec3f(t.sceneObj.bgColor);
+
+                const res = await pool.renderTiledFrame({
+                    algo: t.algoKey,
+                    width,
+                    height,
+                    tileSize: 64,
+                    targetSpp: t.spp,
+                    sceneData,
+                    envMap,
+                    textures,
+                    fov: t.sceneObj.fov,
+                    bgColor,
+                    stepIndex: getStepIndexForAlgo(t.algoKey),
+                    drtLens: {
+                        aperture: t.sceneObj.aperture !== undefined ? t.sceneObj.aperture : drtLens.aperture,
+                        focalDistance: t.sceneObj.focalDistance !== undefined ? t.sceneObj.focalDistance : drtLens.focalDistance
+                    },
+                    aoParams: {
+                        ...aoParams,
+                        maxDistance: t.sceneObj.aoMaxDistance !== undefined ? t.sceneObj.aoMaxDistance : aoParams.maxDistance
+                    },
+                    samplingConfig: { useQmc: true, useMis: true },
+                    seed: 42
+                });
+                if (!res || isCancelled()) return null;
+
+                const ms = Math.max(0.01, res.wallTimeMs);
+                const row = {
+                    index: i + 1,
+                    label: t.label,
+                    shortLabel: t.shortLabel,
+                    algoKey: t.algoKey,
+                    algoShort: BENCH_ALGORITHMS[t.algoKey]?.shortName || t.algoKey,
+                    useBvh: t.useBvh,
+                    spp: t.spp,
+                    wallTimeMs: ms,
+                    fps: 1000 / ms,
+                    totalRays: res.metrics.totalRays,
+                    mRaysPerSec: res.metrics.totalRays / (ms * 1000),
+                    aabbTests: res.metrics.aabbTests || 0,
+                    triangleTests: res.metrics.triangleTests || 0,
+                    color: t.color
+                };
+                rows.push(row);
+                capturedFrames.push({ row, rgba: new Uint8ClampedArray(res.rgba) });
+            }
+        } finally {
+            pool.terminate();
+            if (activePool === pool) activePool = null;
+        }
+
+        if (rows.length === 0) return null;
+
+        // Show 3 representative frames (fastest, median, slowest)
+        const sortedByTime = [...capturedFrames].sort((a, b) => a.row.wallTimeMs - b.row.wallTimeMs);
+        const pickFirst = sortedByTime[0];
+        const pickMid = sortedByTime[Math.floor(sortedByTime.length / 2)];
+        const pickLast = sortedByTime[sortedByTime.length - 1];
+
+        const setPreviewCard = (ctxTarget, titleId, badgeId, item) => {
+            if (!item) return;
+            putRgbaToCanvas(ctxTarget, item.rgba, width, height);
+            const tEl = document.getElementById(titleId);
+            const bEl = document.getElementById(badgeId);
+            if (tEl) tEl.innerText = item.row.label;
+            if (bEl) bEl.innerText = `${item.row.wallTimeMs.toFixed(1)} мс (${item.row.mRaysPerSec.toFixed(1)} MR/s)`;
+        };
+        setPreviewCard(ctxA, 'title-algo-a', 'badge-algo-a-time', pickFirst);
+        setPreviewCard(ctxB, 'title-algo-b', 'badge-algo-b-time', pickMid);
+        setPreviewCard(ctxDiff, 'title-diff-canvas', 'badge-diff-energy', pickLast);
+
+        const totalMs = rows.reduce((s, r) => s + r.wallTimeMs, 0);
+        const avgMRays = rows.reduce((s, r) => s + r.mRaysPerSec, 0) / rows.length;
+        const totalRaysSum = rows.reduce((s, r) => s + r.totalRays, 0);
+        const fastest = pickFirst.row;
+        const slowest = pickLast.row;
+
+        document.getElementById('kpi-slowdown-title').innerText = `Пакетный прогон (${rows.length} тестов)`;
+        document.getElementById('kpi-slowdown').innerText = `${totalMs.toFixed(0)} мс`;
+        document.getElementById('kpi-slowdown-sub').innerText = `Мин: ${fastest.wallTimeMs.toFixed(1)} мс | Макс: ${slowest.wallTimeMs.toFixed(1)} мс (${maxThreads}T ${engineMode.toUpperCase()})`;
+
+        document.getElementById('kpi-throughput').innerText = `${avgMRays.toFixed(2)} MR/s`;
+        document.getElementById('kpi-throughput-sub').innerText = `Средняя по ${rows.length} прогонам (${(totalRaysSum / 1e6).toFixed(1)}M лучей)`;
+
+        document.getElementById('kpi-ray-cost').innerText = `${(slowest.wallTimeMs / Math.max(0.01, fastest.wallTimeMs)).toFixed(1)}×`;
+        document.getElementById('kpi-ray-cost-sub').innerText = `Разброс времени (макс / мин)`;
+
+        document.getElementById('kpi-quality-title').innerText = 'Режим матрицы Batch Suite';
+        document.getElementById('kpi-quality').innerText = `${rows.length} / ${rows.length}`;
+        document.getElementById('kpi-quality-sub').innerText = `Успешно · Готово к экспорту CSV / MD / LaTeX`;
+
+        const thead = document.getElementById('metrics-table-head');
+        const tbody = document.getElementById('metrics-table-body');
+        if (thead) {
+            thead.innerHTML = `
+                <tr class="ui-divider-b text-[var(--text-muted)] uppercase text-[10px] font-bold">
+                    <th class="py-2 px-3">Тест / Конфигурация</th>
+                    <th class="py-2 px-3 text-amber-500">SPP</th>
+                    <th class="py-2 px-3 text-blue-500">Время (мс)</th>
+                    <th class="py-2 px-3 text-emerald-500">MRays/s</th>
+                    <th class="py-2 px-3 text-pink-500">Всего лучей</th>
+                    <th class="py-2 px-3 text-cyan-500">AABB / Δ тесты</th>
+                </tr>
+            `;
+        }
+        if (tbody) {
+            tbody.innerHTML = rows.map((r) => `
+                <tr class="hover:bg-[var(--bg-elevated)] transition">
+                    <td class="py-2 px-3 font-sans font-semibold text-[var(--text-main)]">${r.index}. ${r.label}</td>
+                    <td class="py-2 px-3">${r.spp}</td>
+                    <td class="py-2 px-3 font-bold text-blue-400">${r.wallTimeMs.toFixed(2)}</td>
+                    <td class="py-2 px-3 font-bold text-emerald-500">${r.mRaysPerSec.toFixed(2)}</td>
+                    <td class="py-2 px-3">${Math.round(r.totalRays).toLocaleString()}</td>
+                    <td class="py-2 px-3 text-[var(--text-muted)]">${Math.round(r.aabbTests).toLocaleString()} / ${Math.round(r.triangleTests).toLocaleString()}</td>
+                </tr>
+            `).join('');
+            window.BenchAnalytics?.enhanceTableWithTooltips(tbody);
+        }
+
+        const convTitle = document.getElementById('chart-conv-title');
+        const convSub = document.getElementById('chart-conv-subtitle');
+        const raysTitle = document.getElementById('chart-rays-title');
+        const raysSub = document.getElementById('chart-rays-subtitle');
+        if (raysTitle) raysTitle.innerText = 'Время рендера по прогонам пакета (мс)';
+        if (raysSub) raysSub.innerText = `Batch Suite (${rows.length} тестов)`;
+        if (convTitle) convTitle.innerText = 'Пропускная способность по прогонам (MRays/s)';
+        if (convSub) convSub.innerText = `Batch Suite: ${rows.length} тестов · ${maxThreads}T ${engineMode.toUpperCase()}`;
+
+        lastPerfData = { mode: 'batch_suite', matrixType, batchAlgo, maxThreads, engineMode, rows };
+        drawBatchCharts(lastPerfData);
+        setProgress(100, `Пакетный прогон завершён (${rows.length} тестов за ${totalMs.toFixed(0)} мс)`);
+        return lastPerfData;
+    }
+
     function redrawLastCharts() {
         if (!lastPerfData) return;
         if (lastPerfData.mode === 'scaling') drawScalingCharts(lastPerfData.rows);
         else if (lastPerfData.mode === 'simd_compare') drawSimdCharts(lastPerfData.scalarRes, lastPerfData.simdRes);
         else if (lastPerfData.mode === 'denoise_qmc') drawDenoiseQmcCharts(lastPerfData);
+        else if (lastPerfData.mode === 'batch_suite') drawBatchCharts(lastPerfData);
     }
 
     function exportLastCsv(sceneName, width, height) {
@@ -959,15 +1296,24 @@ window.BenchPerf = (() => {
             lines = [
                 `Режим;Денойзер À-Trous и QMC/MIS;Сцена;${sceneName};Разрешение;${width}x${height};Потоки;${d.maxThreads};Сборка;${d.engineMode}`,
                 '',
-                'Конфигурация;SPP;Время (мс);PSNR к GT (дБ);RMSE к GT',
-                `PRNG (без QMC/MIS);${d.lowSpp};${d.prngRes.wallTimeMs.toFixed(2)};${d.cmpPrng.psnr.toFixed(2)};${d.cmpPrng.rmse.toFixed(5)}`,
-                `QMC + MIS;${d.lowSpp};${d.qmcRes.wallTimeMs.toFixed(2)};${d.cmpQmc.psnr.toFixed(2)};${d.cmpQmc.rmse.toFixed(5)}`,
-                `QMC + MIS + À-Trous;${d.lowSpp};${d.qmcTotalWithDenoiseMs.toFixed(2)};${d.cmpDenoised.psnr.toFixed(2)};${d.cmpDenoised.rmse.toFixed(5)}`,
-                `Ground Truth;${d.gtSpp};${d.gtRes.wallTimeMs.toFixed(2)};INF;0.00000`,
+                'Конфигурация;SPP;Время (мс);PSNR к GT (дБ);SSIM к GT;RMSE к GT',
+                `PRNG (без QMC/MIS);${d.lowSpp};${d.prngRes.wallTimeMs.toFixed(2)};${d.cmpPrng.psnr.toFixed(2)};${d.cmpPrng.ssim.toFixed(4)};${d.cmpPrng.rmse.toFixed(5)}`,
+                `QMC + MIS;${d.lowSpp};${d.qmcRes.wallTimeMs.toFixed(2)};${d.cmpQmc.psnr.toFixed(2)};${d.cmpQmc.ssim.toFixed(4)};${d.cmpQmc.rmse.toFixed(5)}`,
+                `QMC + MIS + À-Trous;${d.lowSpp};${d.qmcTotalWithDenoiseMs.toFixed(2)};${d.cmpDenoised.psnr.toFixed(2)};${d.cmpDenoised.ssim.toFixed(4)};${d.cmpDenoised.rmse.toFixed(5)}`,
+                `Ground Truth;${d.gtSpp};${d.gtRes.wallTimeMs.toFixed(2)};INF;1.0000;0.00000`,
                 '',
                 `G-Buffer (мс);${d.gbufferMs.toFixed(2)};À-Trous (мс);${d.denoiseMs.toFixed(2)};Прирост PSNR (дБ);${d.totalGainDb.toFixed(2)};Ускорение к GT;${d.speedupVsGt.toFixed(2)}x`
             ];
             filename = `benchmark_denoise_qmc_${width}x${height}.csv`;
+        } else if (lastPerfData.mode === 'batch_suite') {
+            const d = lastPerfData;
+            lines = [
+                `Режим;Пакетный прогон (Batch Suite);Матрица;${d.matrixType};Алгоритм;${d.batchAlgo};Разрешение;${width}x${height};Потоки;${d.maxThreads};Сборка;${d.engineMode}`,
+                '',
+                '№;Тест;Алгоритм;BVH;SPP;Время (мс);FPS;MRays/s;Всего лучей;AABB тесты;Треугольные тесты',
+                ...d.rows.map((r) => `${r.index};${r.label};${r.algoShort};${r.useBvh ? 'ON' : 'OFF'};${r.spp};${r.wallTimeMs.toFixed(2)};${r.fps.toFixed(2)};${r.mRaysPerSec.toFixed(2)};${Math.round(r.totalRays)};${Math.round(r.aabbTests)};${Math.round(r.triangleTests)}`)
+            ];
+            filename = `benchmark_batch_${d.matrixType}_${width}x${height}.csv`;
         } else {
             return false;
         }
@@ -987,6 +1333,7 @@ window.BenchPerf = (() => {
         runThreadScalingSweep,
         runSimdComparisonSweep,
         runDenoiseQmcBenchmark,
+        runBatchSuite,
         cancelActivePool,
         redrawLastCharts,
         exportLastCsv

@@ -52,7 +52,8 @@ const BENCH_MODE_HINTS = {
     convergence: "Серия запусков (1 → 256 SPP) с расчётом RMSE и PSNR относительно эталонного изображения Ground Truth.",
     scaling: "Замер многопоточной масштабируемости тайлового рендера (Web Workers) для P = 1..N потоков: время T_p, ускорение S_p = T_1 / T_p и эффективность E_p.",
     simd_compare: "Прямое сравнение сборок Scalar WASM (engine.wasm) и SIMD WASM (-msimd128, engine-simd.wasm) по времени, MRays/s и точности изображения.",
-    denoise_qmc: "Сравнение Path Tracing при малом SPP (PRNG vs QMC+MIS vs QMC+MIS + À-Trous Денойзер) относительно эталона Ground Truth (128+ SPP): прирост PSNR и экономия времени."
+    denoise_qmc: "Сравнение Path Tracing при малом SPP (PRNG vs QMC+MIS vs QMC+MIS + À-Trous Денойзер) относительно эталона Ground Truth (128+ SPP): прирост PSNR, SSIM и экономия времени.",
+    batch_suite: "Пакетный прогон серии тестов одной кнопкой по матрице сцен, BVH (On/Off) или сетке SPP с формированием сводного отчёта и экспортом в CSV / Markdown / LaTeX."
 };
 
 const BENCH_SCENES = {
