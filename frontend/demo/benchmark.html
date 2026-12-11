@@ -137,6 +137,11 @@
                         <option value="ao_crevices">10. Контактные тени и углы (RTAO Showcase)</option>
                     </select>
 
+                    <button id="btn-bench-import-json" type="button" title="Загрузить пользовательскую сцену (.json), экспортированную из любой студии" class="ui-btn ui-btn-secondary w-full py-1.5 px-2.5 text-[11px] text-indigo-400">
+                        <i class="fa-solid fa-file-import"></i>
+                        <span>Загрузить сцену (.json)</span>
+                    </button>
+
                     <div id="scene-summary" class="ui-subcard p-2.5 text-[11px] font-mono text-[var(--text-muted)] leading-relaxed">
                         Сфер: 5 | Источников: 1
                     </div>
@@ -649,6 +654,7 @@
     <script src="src/worker-pool.js"></script>
     <script src="src/bench-config.js"></script>
     <script src="src/bench-analytics.js"></script>
+    <script src="src/studio-ux.js"></script>
     <script src="src/bench-perf.js"></script>
     <script src="src/bench-app.js"></script>
     <script src="../src/theme.js"></script>

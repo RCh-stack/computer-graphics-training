@@ -124,6 +124,7 @@ window.DemoCameraController = (() => {
             onClickFocus = null,
             onPickObject = null,
             onDragObject = null,
+            onDebugRay = null,
             resetButton = null
         } = options;
 
@@ -258,20 +259,22 @@ window.DemoCameraController = (() => {
                     hintEl.innerHTML = 'ЛКМ: <span class="text-amber-300 font-bold">X/Y</span> (+Shift: Z) · ПКМ: <span class="text-cyan-300 font-bold">Вращение .obj</span> (+Shift: Крен) · Колесо: FOV';
                 } else if (toolMode === 'focus') {
                     hintEl.innerHTML = '<span class="text-violet-300 font-bold">Клик: Фокус DoF</span> · ЛКМ: Орбита · Колесо: FOV/Зум';
+                } else if (toolMode === 'debug') {
+                    hintEl.innerHTML = '<span class="text-cyan-300 font-bold">Клик по пикселю: Инспектор луча (BVH, углы, свет)</span> · Alt+Клик работает в любом режиме';
                 } else {
-                    hintEl.innerHTML = 'ЛКМ: Орбита · Клик: Выбор · Ctrl+ЛКМ/ПКМ: <span class="text-amber-300 font-bold">Двигать/Вращать</span> · Колесо: FOV';
+                    hintEl.innerHTML = 'ЛКМ: Орбита · Клик: Выбор · Ctrl+ЛКМ/ПКМ: <span class="text-amber-300 font-bold">Двигать/Вращать</span> · Alt+Клик: <span class="text-cyan-300 font-bold">Луч</span>';
                 }
             }
 
             if (canvas && !isDragging) {
                 if (toolMode === 'object') canvas.style.cursor = 'move';
-                else if (toolMode === 'focus') canvas.style.cursor = 'crosshair';
+                else if (toolMode === 'focus' || toolMode === 'debug') canvas.style.cursor = 'crosshair';
                 else canvas.style.cursor = 'grab';
             }
         }
 
         function setToolMode(mode) {
-            if (mode !== 'camera' && mode !== 'object' && mode !== 'focus') return;
+            if (mode !== 'camera' && mode !== 'object' && mode !== 'focus' && mode !== 'debug') return;
             toolMode = mode;
             updateOverlayState();
         }
@@ -335,6 +338,14 @@ window.DemoCameraController = (() => {
                 movedPx = 0;
                 activeDragObj = null;
                 dragMoved = false;
+
+                if (e.button === 0 && typeof onDebugRay === 'function' && (toolMode === 'debug' || e.altKey)) {
+                    const norm = getNormCoords(e);
+                    if (norm) {
+                        onDebugRay({ normX: norm.normX, normY: norm.normY });
+                    }
+                    return;
+                }
 
                 const wantsObjectMove = e.button === 0 && typeof onPickObject === 'function' && (
                     toolMode === 'object' || e.ctrlKey || e.metaKey
@@ -569,20 +580,25 @@ window.DemoCameraController = (() => {
                 overlayEl = document.createElement('div');
                 overlayEl.className = 'camera-controls-overlay absolute bottom-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between pointer-events-none gap-1.5';
 
-                const toolButtonsHtml = (typeof onPickObject === 'function' || enableClickFocus)
+                const toolButtonsHtml = (typeof onPickObject === 'function' || enableClickFocus || typeof onDebugRay === 'function')
                     ? `
                         <div class="flex items-center gap-1 pointer-events-auto bg-black/55 backdrop-blur-sm p-0.5 rounded-lg border border-white/10">
                             <button type="button" data-cam-tool="camera" title="Управление камерой (клик выбирает объект, Ctrl+перетаскивание двигает)">
                                 <i class="fa-solid fa-video mr-1"></i>Камера
                             </button>
                             ${typeof onPickObject === 'function' ? `
-                                <button type="button" data-cam-tool="object" title="Выделение и перетаскивание объектов прямо на сцене">
+                                <button type="button" data-cam-tool="object" title="Выделение, перетаскивание (ЛКМ) и вращение (ПКМ) объектов прямо на сцене">
                                     <i class="fa-solid fa-arrows-up-down-left-right mr-1"></i>Объект
                                 </button>
                             ` : ''}
                             ${enableClickFocus ? `
                                 <button type="button" data-cam-tool="focus" title="Клик по объекту для автофокусировки объектива (DoF)">
                                     <i class="fa-solid fa-crosshairs mr-1"></i>Фокус
+                                </button>
+                            ` : ''}
+                            ${typeof onDebugRay === 'function' ? `
+                                <button type="button" data-cam-tool="debug" title="Инспектор одиночного луча (Pixel Ray Debugger: попадания, BVH, углы, вклад света)">
+                                    <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Луч
                                 </button>
                             ` : ''}
                         </div>

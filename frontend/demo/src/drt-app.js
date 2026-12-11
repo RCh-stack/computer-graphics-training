@@ -4,6 +4,10 @@ let drtWorkerPool = null;
 let drtWorkerReady = false;
 let drtCameraController = null;
 let drtDiag = null;
+let drtPractice = null;
+let drtLastRayDebug = null;
+let drtDidDragObject = false;
+let drtDidExportJson = false;
 
 const drtCanvas = document.getElementById('test-canvas');
 const drtCtx = drtCanvas.getContext('2d');
@@ -297,6 +301,7 @@ function startDrtProgressiveRender() {
                 const cfg = drtWorkerPool.getConfig();
                 const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
                 drtTimerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                if (isFinal) drtPractice?.evaluate(true);
             }
         }).catch((err) => {
             console.warn('DRT WorkerPool fallback to main thread:', err);
@@ -379,6 +384,7 @@ function startDrtProgressiveRender() {
                 buildVectorsFn: buildDrtWasmSceneVectors,
                 applyDenoise: true
             });
+            drtPractice?.evaluate(true);
         }
     }
 
@@ -412,6 +418,52 @@ drtScenePresetSelect?.addEventListener('change', (e) => {
     renderDrtOutliner();
     renderDrtInspector();
     triggerDrtRender();
+});
+
+document.getElementById('btn-export-scene-json')?.addEventListener('click', () => {
+    if (!window.StudioUX) return;
+    const presetName = drtScenePresetSelect?.options?.[drtScenePresetSelect.selectedIndex]?.text || 'Distribution RT';
+    window.StudioUX.exportSceneJsonFile({
+        studio: 'drt',
+        name: `DRT: ${presetName}`,
+        fov: parseFloat(drtFovInput.value),
+        bgColor: drtBgColorInput.value,
+        camera: drtCameraController?.getCamera() || null,
+        lens: { aperture: drtAperture, focalDistance: drtFocalDistance },
+        objects: drtSceneObjects
+    }, 'drt_scene');
+    drtDidExportJson = true;
+    drtPractice?.evaluate(true);
+});
+
+document.getElementById('btn-import-scene-json')?.addEventListener('click', () => {
+    window.StudioUX?.openJsonFileDialog((doc) => {
+        clearDrtWasmMeshCache();
+        clearDrtWasmSphereCache();
+        drtSceneObjects = cloneDrtSceneObjects(doc.objects);
+        drtSelectedObjectId = null;
+        drtFovInput.value = doc.fov.toFixed(2);
+        if (drtFovLabel) drtFovLabel.innerText = doc.fov.toFixed(2);
+        drtBgColorInput.value = doc.bgColor;
+        if (doc.lens) {
+            drtAperture = Number(doc.lens.aperture) || drtAperture;
+            drtFocalDistance = Number(doc.lens.focalDistance) || drtFocalDistance;
+            if (drtApertureInput) drtApertureInput.value = drtAperture.toFixed(2);
+            if (drtApertureLabel) drtApertureLabel.innerText = drtAperture.toFixed(2);
+            if (drtFocusInput) drtFocusInput.value = drtFocalDistance.toFixed(1);
+            if (drtFocusLabel) drtFocusLabel.innerText = drtFocalDistance.toFixed(1);
+        }
+        drtCameraController?.setDefaultFov(doc.fov, true);
+        if (doc.camera) {
+            drtCameraController?.setDefault(doc.camera.position, doc.camera.target, true);
+        } else {
+            drtCameraController?.reset(false);
+        }
+        renderDrtOutliner();
+        renderDrtInspector();
+        triggerDrtRender();
+        window.Toast?.success('Сцена загружена из JSON', `${doc.name} (${doc.objects.length} объектов)`);
+    });
 });
 
 document.getElementById('btn-add-sphere').addEventListener('click', () => {
@@ -757,7 +809,102 @@ window.Module = {
                         return null;
                     },
                     onDragObject: ({ interactive }) => {
+                        drtDidDragObject = true;
                         triggerDrtRender({ interactive });
+                    },
+                    onDebugRay: ({ normX, normY }) => {
+                        if (!drtDiag || !window.StudioUX) return;
+                        const fovVal = parseFloat(drtFovInput.value);
+                        const cam = drtCameraController.getCamera();
+                        const bg = drtHexToVec3f(drtBgColorInput.value);
+                        const report = drtDiag.debugPixelRay(normX, normY, fovVal, bg, cam, drtSceneObjects, buildDrtWasmSceneVectors, 4);
+                        if (report) {
+                            drtLastRayDebug = report;
+                            window.StudioUX.showRayDebugPanel(report, {
+                                canvas: drtCanvas,
+                                onSelectObject: (objId) => {
+                                    drtSelectedObjectId = objId;
+                                    renderDrtOutliner();
+                                    renderDrtInspector();
+                                }
+                            });
+                            drtPractice?.evaluate(true);
+                        }
+                    }
+                });
+            }
+
+            if (window.StudioUX) {
+                const dl = window.StudioUX.parseDeepLinkParams();
+                if (dl.hasAny) {
+                    if (dl.preset && DRT_SCENE_PRESETS[dl.preset]) {
+                        const preset = DRT_SCENE_PRESETS[dl.preset];
+                        clearDrtWasmMeshCache();
+                        clearDrtWasmSphereCache();
+                        drtSceneObjects = cloneDrtSceneObjects(preset.objects);
+                        if (drtScenePresetSelect) drtScenePresetSelect.value = dl.preset;
+                        drtFovInput.value = preset.fov.toFixed(2);
+                        drtBgColorInput.value = preset.bgColor;
+                        drtAperture = preset.aperture !== undefined ? preset.aperture : drtAperture;
+                        drtFocalDistance = preset.focalDistance !== undefined ? preset.focalDistance : drtFocalDistance;
+                        drtCameraController?.setDefaultFov(preset.fov, true);
+                    }
+                    if (dl.step !== null && dl.step >= 0 && dl.step < DRT_STEPS.length) {
+                        drtCurrentStepIndex = dl.step;
+                    }
+                    if (dl.fov !== null) {
+                        drtFovInput.value = Math.max(0.5, Math.min(2.5, dl.fov)).toFixed(2);
+                        drtCameraController?.setDefaultFov(parseFloat(drtFovInput.value), true);
+                    }
+                    if (dl.aperture !== null) {
+                        drtAperture = Math.max(0, Math.min(0.8, dl.aperture));
+                    }
+                    if (dl.focus !== null) {
+                        drtFocalDistance = Math.max(2.0, Math.min(25.0, dl.focus));
+                    }
+                    if (drtApertureInput) drtApertureInput.value = drtAperture.toFixed(2);
+                    if (drtApertureLabel) drtApertureLabel.innerText = drtAperture.toFixed(2);
+                    if (drtFocusInput) drtFocusInput.value = drtFocalDistance.toFixed(1);
+                    if (drtFocusLabel) drtFocusLabel.innerText = drtFocalDistance.toFixed(1);
+                    if (dl.spp !== null && drtSppInput) {
+                        const clampedSpp = Math.max(4, Math.min(256, dl.spp));
+                        drtSppInput.value = String(clampedSpp);
+                        drtTargetSpp = clampedSpp;
+                        if (drtSppLabel) drtSppLabel.innerText = String(clampedSpp);
+                    }
+                    if (dl.denoise !== null) {
+                        const cb = document.getElementById('param-denoise-toggle');
+                        if (cb) cb.checked = dl.denoise;
+                    }
+                    if (dl.qmc !== null) {
+                        const cb = document.getElementById('param-qmc-toggle');
+                        if (cb) cb.checked = dl.qmc;
+                    }
+                    if (dl.aov !== null) {
+                        const aovSel = document.getElementById('param-aov-mode');
+                        if (aovSel) aovSel.value = String(dl.aov);
+                    }
+                    window.StudioUX.mountTheoryBackLink(dl);
+                    if (dl.from === 'theory') {
+                        window.Toast?.info('Открыто из теории', `Применены параметры DRT (шаг ${drtCurrentStepIndex}, aperture=${drtAperture.toFixed(2)})`);
+                    }
+                }
+
+                drtPractice = window.StudioUX.createPracticeController({
+                    studioKey: 'drt',
+                    getState: () => {
+                        const cfg = drtDiag ? drtDiag.getSamplingConfig() : { useQmc: true };
+                        return {
+                            stepIndex: drtCurrentStepIndex,
+                            objects: drtSceneObjects,
+                            aperture: drtAperture,
+                            focalDistance: drtFocalDistance,
+                            denoise: drtDiag ? drtDiag.isDenoiseEnabled() : false,
+                            qmc: cfg.useQmc,
+                            lastRayDebug: drtLastRayDebug,
+                            didDragObject: drtDidDragObject,
+                            didExportJson: drtDidExportJson
+                        };
                     }
                 });
             }

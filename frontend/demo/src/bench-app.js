@@ -1854,6 +1854,7 @@ async function startBenchmark() {
         } else {
             await runStandardOrEqualTime(mode);
         }
+        benchPractice?.evaluate(true);
     } catch (err) {
         console.error(err);
         window.Toast?.error('Ошибка бенчмарка', 'Не удалось завершить расчёт');
@@ -2289,6 +2290,45 @@ document.getElementById('btn-save-chart-conv')?.addEventListener('click', () => 
     });
 });
 window.BenchAnalytics?.attachKpiTooltips();
+
+let benchPractice = null;
+if (window.StudioUX) {
+    benchPractice = window.StudioUX.createPracticeController({
+        studioKey: 'bench',
+        getState: () => ({
+            perfData: window.BenchPerf?.getLastPerfData?.() || null,
+            lastRunMode,
+            lastQuadData,
+            lastQualityStats
+        })
+    });
+}
+
+document.getElementById('btn-bench-import-json')?.addEventListener('click', () => {
+    window.StudioUX?.openJsonFileDialog((doc) => {
+        const customKey = `custom_json_${Date.now()}`;
+        BENCH_SCENES[customKey] = {
+            name: `${doc.name} (JSON)`,
+            fov: doc.fov,
+            bgColor: doc.bgColor,
+            aperture: doc.lens?.aperture ?? 0.22,
+            focalDistance: doc.lens?.focalDistance ?? 11.5,
+            aoMaxDistance: doc.ao?.maxDistance ?? 4.5,
+            objects: doc.objects
+        };
+        if (sceneSelect) {
+            const opt = document.createElement('option');
+            opt.value = customKey;
+            opt.textContent = `★ ${doc.name} (JSON)`;
+            sceneSelect.appendChild(opt);
+            sceneSelect.value = customKey;
+        }
+        syncSceneParamsControls(customKey);
+        syncEnvironmentSelectWithScene(customKey);
+        updateSceneSummary();
+        window.Toast?.success('Сцена добавлена в BenchLab', `${doc.name} (${doc.objects.length} объектов) — нажмите «Запустить»`);
+    });
+});
 
 window.Module = {
     onRuntimeInitialized: function() {

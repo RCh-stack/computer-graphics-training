@@ -1336,6 +1336,7 @@ window.BenchPerf = (() => {
         runBatchSuite,
         cancelActivePool,
         redrawLastCharts,
-        exportLastCsv
+        exportLastCsv,
+        getLastPerfData: () => lastPerfData
     };
 })();

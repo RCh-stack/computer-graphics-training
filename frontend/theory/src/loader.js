@@ -150,7 +150,9 @@ async function loadCourseManifest(silent = false) {
     renderSidebarMenu(courseChapters, menuContainer);
 
     if (!currentLessonState.id && flatLessonsList.length > 0) {
-        loadLesson(flatLessonsList[0].id);
+        const hashId = decodeURIComponent((window.location.hash || '').replace(/^#/, '').trim());
+        const matched = hashId ? flatLessonsList.find((l) => l.id === hashId) : null;
+        loadLesson(matched ? matched.id : flatLessonsList[0].id);
     }
 }
 

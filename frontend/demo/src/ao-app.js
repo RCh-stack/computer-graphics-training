@@ -4,6 +4,10 @@ let aoWorkerPool = null;
 let aoWorkerReady = false;
 let aoCameraController = null;
 let aoDiag = null;
+let aoPractice = null;
+let aoLastRayDebug = null;
+let aoDidDragObject = false;
+let aoDidExportJson = false;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -337,6 +341,7 @@ function startProgressiveRender() {
                 const cfg = aoWorkerPool.getConfig();
                 const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
                 timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                if (isFinal) aoPractice?.evaluate(true);
             }
         }).catch((err) => {
             console.warn('AO WorkerPool fallback to main thread:', err);
@@ -417,6 +422,7 @@ function startProgressiveRender() {
                 buildVectorsFn: buildWasmSceneVectors,
                 applyDenoise: true
             });
+            aoPractice?.evaluate(true);
         }
     }
 
@@ -446,6 +452,48 @@ scenePresetSelect?.addEventListener('change', (e) => {
     renderOutliner();
     renderInspector();
     triggerRender();
+});
+
+document.getElementById('btn-export-scene-json')?.addEventListener('click', () => {
+    if (!window.StudioUX) return;
+    const presetName = scenePresetSelect?.options?.[scenePresetSelect.selectedIndex]?.text || 'RTAO';
+    window.StudioUX.exportSceneJsonFile({
+        studio: 'ao',
+        name: `RTAO: ${presetName}`,
+        fov: parseFloat(fovInput.value),
+        bgColor: bgColorInput.value,
+        camera: aoCameraController?.getCamera() || null,
+        ao: { ...aoState },
+        objects: aoSceneObjects
+    }, 'ao_scene');
+    aoDidExportJson = true;
+    aoPractice?.evaluate(true);
+});
+
+document.getElementById('btn-import-scene-json')?.addEventListener('click', () => {
+    window.StudioUX?.openJsonFileDialog((doc) => {
+        clearAoWasmMeshCache();
+        clearAoWasmSphereCache();
+        aoSceneObjects = cloneAoSceneObjects(doc.objects);
+        selectedObjectId = null;
+        fovInput.value = doc.fov.toFixed(2);
+        if (fovLabel) fovLabel.innerText = doc.fov.toFixed(2);
+        bgColorInput.value = doc.bgColor;
+        if (doc.ao) {
+            Object.assign(aoState, doc.ao);
+            syncAoControlsFromState();
+        }
+        aoCameraController?.setDefaultFov(doc.fov, true);
+        if (doc.camera) {
+            aoCameraController?.setDefault(doc.camera.position, doc.camera.target, true);
+        } else {
+            aoCameraController?.reset(false);
+        }
+        renderOutliner();
+        renderInspector();
+        triggerRender();
+        window.Toast?.success('Сцена загружена из JSON', `${doc.name} (${doc.objects.length} объектов)`);
+    });
 });
 
 document.getElementById('btn-add-sphere').addEventListener('click', () => {
@@ -802,8 +850,89 @@ window.Module = {
                         return null;
                     },
                     onDragObject: ({ interactive }) => {
+                        aoDidDragObject = true;
                         triggerRender({ interactive });
+                    },
+                    onDebugRay: ({ normX, normY }) => {
+                        if (!aoDiag || !window.StudioUX) return;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = aoCameraController.getCamera();
+                        const bg = hexToVec3f(bgColorInput.value);
+                        const report = aoDiag.debugPixelRay(normX, normY, fovVal, bg, cam, aoSceneObjects, buildWasmSceneVectors, 4);
+                        if (report) {
+                            aoLastRayDebug = report;
+                            window.StudioUX.showRayDebugPanel(report, {
+                                canvas,
+                                onSelectObject: (objId) => {
+                                    selectedObjectId = objId;
+                                    renderOutliner();
+                                    renderInspector();
+                                }
+                            });
+                            aoPractice?.evaluate(true);
+                        }
                     }
+                });
+            }
+
+            if (window.StudioUX) {
+                const dl = window.StudioUX.parseDeepLinkParams();
+                if (dl.hasAny) {
+                    if (dl.preset && AO_SCENE_PRESETS[dl.preset]) {
+                        const preset = AO_SCENE_PRESETS[dl.preset];
+                        clearAoWasmMeshCache();
+                        clearAoWasmSphereCache();
+                        aoSceneObjects = cloneAoSceneObjects(preset.objects);
+                        if (scenePresetSelect) scenePresetSelect.value = dl.preset;
+                        fovInput.value = preset.fov.toFixed(2);
+                        bgColorInput.value = preset.bgColor;
+                        if (preset.maxDistance !== undefined) aoState.maxDistance = preset.maxDistance;
+                        aoCameraController?.setDefaultFov(preset.fov, true);
+                    }
+                    if (dl.step !== null && dl.step >= 0 && dl.step < AO_STEPS.length) {
+                        currentStepIndex = dl.step;
+                    }
+                    if (dl.fov !== null) {
+                        fovInput.value = Math.max(0.5, Math.min(2.5, dl.fov)).toFixed(2);
+                        aoCameraController?.setDefaultFov(parseFloat(fovInput.value), true);
+                    }
+                    if (dl.aoDist !== null) aoState.maxDistance = Math.max(0.4, Math.min(16.0, dl.aoDist));
+                    if (dl.aoRays !== null) aoState.aoRaysPerHit = Math.max(1, Math.min(32, dl.aoRays));
+                    if (dl.aoOutput !== null) aoState.outputMode = Math.max(0, Math.min(2, dl.aoOutput));
+                    if (dl.aoFalloff !== null) aoState.falloffPower = Math.max(0, Math.min(2.5, dl.aoFalloff));
+                    syncAoControlsFromState();
+                    if (dl.denoise !== null) {
+                        const cb = document.getElementById('param-denoise-toggle');
+                        if (cb) cb.checked = dl.denoise;
+                    }
+                    if (dl.qmc !== null) {
+                        const cb = document.getElementById('param-qmc-toggle');
+                        if (cb) cb.checked = dl.qmc;
+                    }
+                    if (dl.aov !== null) {
+                        const aovSel = document.getElementById('param-aov-mode');
+                        if (aovSel) aovSel.value = String(dl.aov);
+                    }
+                    window.StudioUX.mountTheoryBackLink(dl);
+                    if (dl.from === 'theory') {
+                        window.Toast?.info('Открыто из теории', `Применены параметры RTAO (R_max=${aoState.maxDistance.toFixed(1)})`);
+                    }
+                }
+
+                aoPractice = window.StudioUX.createPracticeController({
+                    studioKey: 'ao',
+                    getState: () => ({
+                        stepIndex: currentStepIndex,
+                        objects: aoSceneObjects,
+                        aoOutputMode: aoState.outputMode,
+                        aoMaxDistance: aoState.maxDistance,
+                        aoFalloff: aoState.falloffPower,
+                        aoIgnoreGlass: aoState.ignoreGlass,
+                        denoise: aoDiag ? aoDiag.isDenoiseEnabled() : false,
+                        lastRayDebug: aoLastRayDebug,
+                        didDragObject: aoDidDragObject,
+                        didExportJson: aoDidExportJson
+                    })
                 });
             }
 

@@ -308,6 +308,67 @@ window.StudioDiagnostics = (() => {
             };
         }
 
+        function debugPixelRay(normX, normY, fov, bgColor, camera, sceneObjects, buildVectorsFn, maxDepth = 4) {
+            if (!diag || typeof diag.debugPixelRay !== 'function' || typeof buildVectorsFn !== 'function') {
+                return null;
+            }
+            if (camera && typeof diag.setCamera === 'function') {
+                diag.setCamera(camera.position, camera.target, camera.up);
+            }
+            const built = buildVectorsFn();
+            let rawJson = '';
+            try {
+                rawJson = diag.debugPixelRay(
+                    normX,
+                    normY,
+                    fov,
+                    bgColor || { x: 0.1, y: 0.1, z: 0.15 },
+                    built.spheresVector,
+                    built.meshesVector,
+                    built.lightsVector,
+                    maxDepth
+                );
+            } finally {
+                built.spheresVector.delete();
+                built.meshesVector.delete();
+                built.lightsVector.delete();
+            }
+
+            if (!rawJson) return null;
+            try {
+                const report = JSON.parse(rawJson);
+                const sphereObjs = built.sphereObjects || (sceneObjects || []).filter((o) => o.type === 'sphere');
+                const meshObjs = built.meshObjects || (sceneObjects || []).filter((o) => o.type === 'mesh');
+                const lightObjs = built.lightObjects || (sceneObjects || []).filter((o) => o.type === 'light');
+
+                (report.segments || []).forEach((seg) => {
+                    if (seg.hitType === 'sphere' && seg.objectIndex >= 0 && sphereObjs[seg.objectIndex]) {
+                        seg.objectName = sphereObjs[seg.objectIndex].name;
+                        seg.objectId = sphereObjs[seg.objectIndex].id;
+                    } else if (seg.hitType === 'mesh' && seg.objectIndex >= 0 && meshObjs[seg.objectIndex]) {
+                        seg.objectName = meshObjs[seg.objectIndex].name;
+                        seg.objectId = meshObjs[seg.objectIndex].id;
+                    } else {
+                        seg.objectName = 'Фон / Небо';
+                        seg.objectId = null;
+                    }
+
+                    (seg.shadowRays || []).forEach((sh) => {
+                        sh.lightName = (sh.lightIndex >= 0 && lightObjs[sh.lightIndex])
+                            ? lightObjs[sh.lightIndex].name
+                            : `Свет #${sh.lightIndex + 1}`;
+                    });
+                });
+
+                report.normX = normX;
+                report.normY = normY;
+                return report;
+            } catch (err) {
+                console.error('debugPixelRay JSON parse error:', err);
+                return null;
+            }
+        }
+
         function dispose() {
             if (diag) {
                 try { diag.delete(); } catch (_) {}
@@ -360,6 +421,7 @@ window.StudioDiagnostics = (() => {
             cacheAndPostProcess,
             refreshDisplayFromCache,
             pickObject,
+            debugPixelRay,
             setStatusBadge,
             dispose
         };

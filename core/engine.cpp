@@ -17,6 +17,7 @@
 #include "src/camera.h"
 #include "src/gbuffer.h"
 #include "src/denoiser.h"
+#include "src/ray_debugger.h"
 
 using namespace RayTracing;
 using namespace PathTracing;
@@ -1344,6 +1345,22 @@ public:
     {
         return GBufferTools::pickSceneObject(camera, normX, normY, width, height, fov, spheres, meshes, lights);
     }
+
+    std::string debugPixelRay(
+        float normX,
+        float normY,
+        float fov,
+        Vec3f backg,
+        const std::vector<Sphere>& spheres,
+        const std::vector<Mesh>& meshes,
+        const std::vector<Light>& lights,
+        int maxDepth) const
+    {
+        return RayDebugger::tracePixelDebugJson(
+            camera, normX, normY, width, height, fov, backg,
+            spheres, meshes, lights, sceneTextures, maxDepth
+        );
+    }
 };
 
 EMSCRIPTEN_BINDINGS(raytracing_engine) {
@@ -1436,7 +1453,8 @@ EMSCRIPTEN_BINDINGS(raytracing_engine) {
         .function("denoiseLinear", &SceneDiagnostics::denoiseLinear)
         .function("denoiseRgbaFallback", &SceneDiagnostics::denoiseRgbaFallback)
         .function("getDenoisedBufferPointer", &SceneDiagnostics::getDenoisedBufferPointer)
-        .function("pickObject", &SceneDiagnostics::pickObject);
+        .function("pickObject", &SceneDiagnostics::pickObject)
+        .function("debugPixelRay", &SceneDiagnostics::debugPixelRay);
 
     emscripten::class_<RayTracer>("RayTracer")
         .constructor<int, int>()

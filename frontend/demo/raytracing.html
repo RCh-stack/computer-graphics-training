@@ -53,6 +53,14 @@
                         <option value="obj_crystal">3D-модели (.obj): Утка и призма</option>
                         <option value="obj_cornell">3D-модели (.obj): Корнельская комната</option>
                     </select>
+                    <div class="grid grid-cols-2 gap-1.5 pt-1">
+                        <button id="btn-export-scene-json" type="button" title="Сохранить сцену в JSON-файл (для переноса или BenchLab)" class="ui-btn ui-btn-secondary py-1 px-2 text-[11px] text-cyan-400">
+                            <i class="fa-solid fa-file-export"></i><span>Экспорт JSON</span>
+                        </button>
+                        <button id="btn-import-scene-json" type="button" title="Загрузить сцену из JSON-файла" class="ui-btn ui-btn-secondary py-1 px-2 text-[11px] text-indigo-400">
+                            <i class="fa-solid fa-file-import"></i><span>Импорт JSON</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="space-y-2 pt-3 ui-divider-t">
@@ -211,6 +219,7 @@
     <script src="src/texture-manager.js"></script>
     <script src="src/camera-controller.js"></script>
     <script src="src/studio-diagnostics.js"></script>
+    <script src="src/studio-ux.js"></script>
     <script src="src/worker-pool.js"></script>
     <script src="src/config.js"></script>
     <script src="src/state.js"></script>

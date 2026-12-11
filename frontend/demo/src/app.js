@@ -4,6 +4,10 @@ let rtWorkerPool = null;
 let rtWorkerReady = false;
 let rtCameraController = null;
 let rtDiag = null;
+let rtPractice = null;
+let rtLastRayDebug = null;
+let rtDidDragObject = false;
+let rtDidExportJson = false;
 let rtRenderJobId = 0;
 
 const canvas = document.getElementById('test-canvas');
@@ -357,6 +361,7 @@ function executeRender(usePreview = false) {
         const aovRes = rtDiag.presentAovIfActive(fovValue, camera, buildRtDiagVectors);
         if (aovRes) {
             timerDiv.innerText = `AOV (${aovRes.label}): ${aovRes.gbufferMs.toFixed(1)} ms`;
+            rtPractice?.evaluate(true);
             return;
         }
     }
@@ -399,6 +404,7 @@ function executeRender(usePreview = false) {
                 const cfg = rtWorkerPool.getConfig();
                 const triInfo = metrics.triangleTests > 0 ? ` | Δ-тестов: ${Math.round(metrics.triangleTests).toLocaleString()}` : '';
                 timerDiv.innerText = `Время (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}): ${wallTimeMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}${triInfo}`;
+                rtPractice?.evaluate(true);
             }
         }).catch((err) => {
             console.warn('RT WorkerPool fallback to main thread:', err);
@@ -483,6 +489,7 @@ function executeRender(usePreview = false) {
         window.lastRtMetrics = metrics;
         const triInfo = metrics.triangleTests > 0 ? ` | Δ-тестов: ${Math.round(metrics.triangleTests).toLocaleString()}` : '';
         timerDiv.innerText = `Время: ${elapsedMs.toFixed(1)} ms | Лучей: ${metrics.totalRays.toLocaleString()}${triInfo}`;
+        rtPractice?.evaluate(true);
     }
 }
 
@@ -503,6 +510,43 @@ scenePresetSelect?.addEventListener('change', (e) => {
     renderOutliner();
     renderInspector();
     triggerRender();
+});
+
+document.getElementById('btn-export-scene-json')?.addEventListener('click', () => {
+    if (!window.StudioUX) return;
+    const presetName = scenePresetSelect?.options?.[scenePresetSelect.selectedIndex]?.text || 'Whitted RT';
+    window.StudioUX.exportSceneJsonFile({
+        studio: 'rt',
+        name: `RT: ${presetName}`,
+        fov: parseFloat(fovInput.value),
+        bgColor: bgColorInput.value,
+        camera: rtCameraController?.getCamera() || null,
+        objects: sceneObjects
+    }, 'rt_scene');
+    rtDidExportJson = true;
+    rtPractice?.evaluate(true);
+});
+
+document.getElementById('btn-import-scene-json')?.addEventListener('click', () => {
+    window.StudioUX?.openJsonFileDialog((doc) => {
+        clearWasmMeshCache();
+        clearWasmSphereCache();
+        sceneObjects = cloneRtSceneObjects(doc.objects);
+        selectedObjectId = null;
+        fovInput.value = doc.fov.toFixed(2);
+        if (fovLabel) fovLabel.innerText = doc.fov.toFixed(2);
+        bgColorInput.value = doc.bgColor;
+        rtCameraController?.setDefaultFov(doc.fov, true);
+        if (doc.camera) {
+            rtCameraController?.setDefault(doc.camera.position, doc.camera.target, true);
+        } else {
+            rtCameraController?.reset(false);
+        }
+        renderOutliner();
+        renderInspector();
+        triggerRender();
+        window.Toast?.success('Сцена загружена из JSON', `${doc.name} (${doc.objects.length} объектов)`);
+    });
 });
 
 document.getElementById('btn-add-sphere').addEventListener('click', () => {
@@ -784,8 +828,71 @@ window.Module = {
                         return null;
                     },
                     onDragObject: ({ interactive }) => {
+                        rtDidDragObject = true;
                         triggerRender({ interactive });
+                    },
+                    onDebugRay: ({ normX, normY }) => {
+                        if (!rtDiag || !window.StudioUX) return;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = rtCameraController.getCamera();
+                        const bg = hexToVec3f(bgColorInput.value);
+                        const report = rtDiag.debugPixelRay(normX, normY, fovVal, bg, cam, sceneObjects, buildRtDiagVectors, 4);
+                        if (report) {
+                            rtLastRayDebug = report;
+                            window.StudioUX.showRayDebugPanel(report, {
+                                canvas,
+                                onSelectObject: (objId) => {
+                                    selectedObjectId = objId;
+                                    renderOutliner();
+                                    renderInspector();
+                                }
+                            });
+                            rtPractice?.evaluate(true);
+                        }
                     }
+                });
+            }
+
+            if (window.StudioUX) {
+                const dl = window.StudioUX.parseDeepLinkParams();
+                if (dl.hasAny) {
+                    if (dl.preset && RT_SCENE_PRESETS[dl.preset]) {
+                        const preset = RT_SCENE_PRESETS[dl.preset];
+                        clearWasmMeshCache();
+                        clearWasmSphereCache();
+                        sceneObjects = cloneRtSceneObjects(preset.objects);
+                        if (scenePresetSelect) scenePresetSelect.value = dl.preset;
+                        fovInput.value = preset.fov.toFixed(2);
+                        bgColorInput.value = preset.bgColor;
+                        rtCameraController?.setDefaultFov(preset.fov, true);
+                    }
+                    if (dl.step !== null && dl.step >= 0 && dl.step < STEPS.length) {
+                        currentStepIndex = dl.step;
+                    }
+                    if (dl.fov !== null) {
+                        fovInput.value = Math.max(0.5, Math.min(2.5, dl.fov)).toFixed(2);
+                        rtCameraController?.setDefaultFov(parseFloat(fovInput.value), true);
+                    }
+                    if (dl.aov !== null) {
+                        const aovSel = document.getElementById('param-aov-mode');
+                        if (aovSel) aovSel.value = String(dl.aov);
+                    }
+                    window.StudioUX.mountTheoryBackLink(dl);
+                    if (dl.from === 'theory') {
+                        window.Toast?.info('Открыто из теории', `Применены параметры шага (шаг ${currentStepIndex})`);
+                    }
+                }
+
+                rtPractice = window.StudioUX.createPracticeController({
+                    studioKey: 'rt',
+                    getState: () => ({
+                        stepIndex: currentStepIndex,
+                        objects: sceneObjects,
+                        aovChannel: rtDiag ? rtDiag.getAovChannel() : 0,
+                        lastRayDebug: rtLastRayDebug,
+                        didDragObject: rtDidDragObject,
+                        didExportJson: rtDidExportJson
+                    })
                 });
             }
 

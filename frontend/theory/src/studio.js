@@ -310,6 +310,89 @@
         },
     };
 
+    function resolveStepDeepLink(scene, stepIdx, paramState, lessonId) {
+        const baseHref = scene?.demoLink?.href || null;
+        if (!baseHref) return null;
+
+        const id = scene.id || '';
+        const q = new URLSearchParams();
+        let label = scene.demoLink.label || 'Открыть в песочнице';
+        let summary = '';
+
+        if (id === 'RAY_CASTING_BASICS') {
+            const fovDeg = Number(paramState?.fov) || 60;
+            const fovRad = Math.max(0.55, Math.min(2.2, (fovDeg * Math.PI) / 180));
+            q.set('preset', 'classic');
+            q.set('step', '0');
+            q.set('fov', fovRad.toFixed(2));
+            summary = `Whitted RT · шаг 0 · FOV ${fovRad.toFixed(2)} рад`;
+        } else if (id === 'RAY_SPHERE_2D') {
+            q.set('preset', 'classic');
+            q.set('step', '1');
+            summary = 'Whitted RT · шаг 1 · пересечение со сферами';
+        } else if (id === 'LAMBERT_DIFFUSE_2D') {
+            q.set('preset', 'classic');
+            q.set('step', '1');
+            summary = 'Whitted RT · шаг 1 · диффузия Ламберта';
+        } else if (id === 'SPECULAR_REFLECTION_2D') {
+            q.set('preset', 'classic');
+            q.set('step', '2');
+            summary = 'Whitted RT · шаг 2 · блики Фонга';
+        } else if (id === 'SHADOWS_AND_REFRACTION') {
+            const mappedStep = stepIdx <= 1 ? 3 : stepIdx === 2 ? 4 : 5;
+            const preset = mappedStep === 5 ? 'obj_crystal' : 'classic';
+            q.set('preset', preset);
+            q.set('step', String(mappedStep));
+            summary = mappedStep === 5
+                ? 'Whitted RT · шаг 5 (Преломление) · .obj призма/утка'
+                : `Whitted RT · шаг ${mappedStep} (${mappedStep === 3 ? 'Тени' : 'Отражение'})`;
+        } else if (id === 'AMBIENT_OCCLUSION_LOOP') {
+            const aoDist = Math.max(1.5, Math.min(10.0, Number(paramState?.radius) ? Number(paramState.radius) / 20 : 4.5));
+            const isPure = stepIdx <= 1;
+            q.set('preset', 'cornell_crevices');
+            q.set('step', String(Math.min(3, stepIdx)));
+            q.set('aoOutput', isPure ? '0' : '1');
+            q.set('aoDist', aoDist.toFixed(1));
+            q.set('denoise', '1');
+            summary = `RTAO · ${isPure ? 'Pure AO' : 'Composite'} · R_max=${aoDist.toFixed(1)}`;
+        } else if (id === 'DISTRIBUTION_RAY_TRACING') {
+            const clampedStep = Math.min(3, Math.max(0, stepIdx));
+            const preset = (clampedStep === 1 || clampedStep === 2) ? 'glossy_studio' : 'dof_showcase';
+            const ap = clampedStep === 3
+                ? Math.max(0.10, Math.min(0.60, (Number(paramState?.spread) || 26) / 100))
+                : 0.0;
+            q.set('preset', preset);
+            q.set('step', String(clampedStep));
+            q.set('aperture', ap.toFixed(2));
+            if (clampedStep === 3) q.set('focus', '11.5');
+            q.set('qmc', '1');
+            summary = clampedStep === 3
+                ? `DRT · DoF · aperture=${ap.toFixed(2)} · focus=11.5`
+                : `DRT · шаг ${clampedStep} · ${preset}`;
+        } else if (id === 'PATH_TRACING_MC') {
+            const clampedStep = Math.min(3, Math.max(0, stepIdx));
+            const preset = clampedStep >= 2 ? 'obj_cornell' : 'gi_showcase';
+            const spp = clampedStep === 0 ? 4 : clampedStep === 1 ? 16 : 32;
+            q.set('preset', preset);
+            q.set('step', String(clampedStep));
+            q.set('spp', String(spp));
+            q.set('qmc', '1');
+            q.set('mis', '1');
+            if (clampedStep >= 2) q.set('denoise', '1');
+            summary = `Path Tracing · шаг ${clampedStep} · ${spp} SPP · QMC+MIS`;
+        }
+
+        q.set('from', 'theory');
+        if (lessonId) q.set('lesson', lessonId);
+
+        const sep = baseHref.includes('?') ? '&' : '?';
+        return {
+            href: `${baseHref}${sep}${q.toString()}`,
+            label,
+            summary
+        };
+    }
+
     let activeStudioInstance = null;
 
     class TheoryStudioController {
@@ -448,9 +531,9 @@
                                 </button>
                             ` : ''}
                             ${scene.demoLink ? `
-                                <a href="${escapeHtml(scene.demoLink.href)}" class="ui-btn ui-btn-soft py-1.5 px-2.5 text-[11px]">
+                                <a id="ts-header-demo-link" href="${escapeHtml(scene.demoLink.href)}" class="ui-btn ui-btn-soft py-1.5 px-2.5 text-[11px]">
                                     <i class="fa-solid fa-cube"></i>
-                                    <span>${escapeHtml(scene.demoLink.label || 'Demo Lab')}</span>
+                                    <span>${escapeHtml(scene.demoLink.label || 'Открыть в песочнице')}</span>
                                 </a>
                             ` : ''}
                         </div>
@@ -533,6 +616,19 @@
                                     <ul id="ts-changes-list" class="space-y-1 text-[11px] font-mono"></ul>
                                 </div>
 
+                                ${scene.demoLink ? `
+                                    <a id="ts-step-deeplink" href="${escapeHtml(scene.demoLink.href)}" class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-blue-500/8 hover:bg-blue-500/15 border border-blue-500/25 transition group">
+                                        <div class="min-w-0">
+                                            <div class="text-[11px] font-bold text-blue-400 flex items-center gap-1.5">
+                                                <i class="fa-solid fa-flask"></i>
+                                                <span>Открыть в песочнице</span>
+                                            </div>
+                                            <div id="ts-step-deeplink-summary" class="text-[10px] font-mono text-[var(--text-muted)] truncate"></div>
+                                        </div>
+                                        <i class="fa-solid fa-arrow-up-right-from-square text-xs text-blue-400 group-hover:translate-x-0.5 transition shrink-0"></i>
+                                    </a>
+                                ` : ''}
+
                                 <!-- Step Action Footer -->
                                 <div class="pt-3 border-t border-[var(--border-color)] flex items-center justify-between gap-2">
                                     <button id="ts-btn-prev" type="button" class="ui-btn ui-btn-secondary py-2 px-3">
@@ -611,6 +707,7 @@
                     this.paramState[key] = val;
                     const labelEl = e.target.parentElement?.querySelector('.ts-param-val');
                     if (labelEl) labelEl.textContent = `${val}${unit}`;
+                    this.updateDeepLinkUI();
                     this.renderCanvasFrame();
                 });
             });
@@ -727,10 +824,22 @@
                 : 'hover:text-blue-500 transition cursor-pointer font-semibold';
         }
 
+        updateDeepLinkUI() {
+            const link = resolveStepDeepLink(this.scene, this.currentStepIdx, this.paramState, this.lesson?.id);
+            if (!link) return;
+            const headerLink = this.root.querySelector('#ts-header-demo-link');
+            if (headerLink) headerLink.href = link.href;
+            const stepLink = this.root.querySelector('#ts-step-deeplink');
+            if (stepLink) stepLink.href = link.href;
+            const sumEl = this.root.querySelector('#ts-step-deeplink-summary');
+            if (sumEl) sumEl.textContent = link.summary || link.label;
+        }
+
         updateStepUI() {
             const step = this.steps[this.currentStepIdx];
             if (!step) return;
             const total = this.steps.length;
+            this.updateDeepLinkUI();
 
             // Stepper Timeline
             const stepperTrack = this.root.querySelector('#ts-stepper-track');

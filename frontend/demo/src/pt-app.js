@@ -4,6 +4,10 @@ let ptWorkerPool = null;
 let ptWorkerReady = false;
 let ptCameraController = null;
 let ptDiag = null;
+let ptPractice = null;
+let ptLastRayDebug = null;
+let ptDidDragObject = false;
+let ptDidExportJson = false;
 
 const canvas = document.getElementById('test-canvas');
 const ctx = canvas.getContext('2d');
@@ -289,6 +293,7 @@ function startProgressiveRender() {
                 const cfg = ptWorkerPool.getConfig();
                 const denTag = post && post.mode === 'denoised' ? ` + Денойз ${post.denoiseMs.toFixed(0)}ms` : '';
                 timerDiv.innerText = `SPP: ${completedSpp} / ${goal} (${cfg.workerCount}T${cfg.simdEnabled ? ' SIMD' : ''}) | ${wallTimeMs.toFixed(1)} ms${denTag} | Лучей: ${metrics.totalRays.toLocaleString()}`;
+                if (isFinal) ptPractice?.evaluate(true);
             }
         }).catch((err) => {
             console.warn('PT WorkerPool fallback to main thread:', err);
@@ -368,6 +373,7 @@ function startProgressiveRender() {
                 buildVectorsFn: buildWasmSceneVectors,
                 applyDenoise: true
             });
+            ptPractice?.evaluate(true);
         }
     }
 
@@ -392,6 +398,43 @@ scenePresetSelect?.addEventListener('change', (e) => {
     renderOutliner();
     renderInspector();
     triggerRender();
+});
+
+document.getElementById('btn-export-scene-json')?.addEventListener('click', () => {
+    if (!window.StudioUX) return;
+    const presetName = scenePresetSelect?.options?.[scenePresetSelect.selectedIndex]?.text || 'Path Tracing';
+    window.StudioUX.exportSceneJsonFile({
+        studio: 'pt',
+        name: `PT: ${presetName}`,
+        fov: parseFloat(fovInput.value),
+        bgColor: bgColorInput.value,
+        camera: ptCameraController?.getCamera() || null,
+        objects: ptSceneObjects
+    }, 'pt_scene');
+    ptDidExportJson = true;
+    ptPractice?.evaluate(true);
+});
+
+document.getElementById('btn-import-scene-json')?.addEventListener('click', () => {
+    window.StudioUX?.openJsonFileDialog((doc) => {
+        clearPtWasmMeshCache();
+        clearPtWasmSphereCache();
+        ptSceneObjects = cloneSceneObjects(doc.objects);
+        selectedObjectId = null;
+        fovInput.value = doc.fov.toFixed(2);
+        if (fovLabel) fovLabel.innerText = doc.fov.toFixed(2);
+        bgColorInput.value = doc.bgColor;
+        ptCameraController?.setDefaultFov(doc.fov, true);
+        if (doc.camera) {
+            ptCameraController?.setDefault(doc.camera.position, doc.camera.target, true);
+        } else {
+            ptCameraController?.reset(false);
+        }
+        renderOutliner();
+        renderInspector();
+        triggerRender();
+        window.Toast?.success('Сцена загружена из JSON', `${doc.name} (${doc.objects.length} объектов)`);
+    });
 });
 
 document.getElementById('btn-add-sphere').addEventListener('click', () => {
@@ -697,7 +740,94 @@ window.Module = {
                         return null;
                     },
                     onDragObject: ({ interactive }) => {
+                        ptDidDragObject = true;
                         triggerRender({ interactive });
+                    },
+                    onDebugRay: ({ normX, normY }) => {
+                        if (!ptDiag || !window.StudioUX) return;
+                        const fovVal = parseFloat(fovInput.value);
+                        const cam = ptCameraController.getCamera();
+                        const bg = hexToVec3f(bgColorInput.value);
+                        const report = ptDiag.debugPixelRay(normX, normY, fovVal, bg, cam, ptSceneObjects, buildWasmSceneVectors, 4);
+                        if (report) {
+                            ptLastRayDebug = report;
+                            window.StudioUX.showRayDebugPanel(report, {
+                                canvas,
+                                onSelectObject: (objId) => {
+                                    selectedObjectId = objId;
+                                    renderOutliner();
+                                    renderInspector();
+                                }
+                            });
+                            ptPractice?.evaluate(true);
+                        }
+                    }
+                });
+            }
+
+            if (window.StudioUX) {
+                const dl = window.StudioUX.parseDeepLinkParams();
+                if (dl.hasAny) {
+                    if (dl.preset && PT_SCENE_PRESETS[dl.preset]) {
+                        const preset = PT_SCENE_PRESETS[dl.preset];
+                        clearPtWasmMeshCache();
+                        clearPtWasmSphereCache();
+                        ptSceneObjects = cloneSceneObjects(preset.objects);
+                        if (scenePresetSelect) scenePresetSelect.value = dl.preset;
+                        fovInput.value = preset.fov.toFixed(2);
+                        bgColorInput.value = preset.bgColor;
+                        ptCameraController?.setDefaultFov(preset.fov, true);
+                    }
+                    if (dl.step !== null && dl.step >= 0 && dl.step < PT_STEPS.length) {
+                        currentStepIndex = dl.step;
+                    }
+                    if (dl.fov !== null) {
+                        fovInput.value = Math.max(0.5, Math.min(2.5, dl.fov)).toFixed(2);
+                        ptCameraController?.setDefaultFov(parseFloat(fovInput.value), true);
+                    }
+                    if (dl.spp !== null && sppInput) {
+                        const clampedSpp = Math.max(4, Math.min(256, dl.spp));
+                        sppInput.value = String(clampedSpp);
+                        targetSpp = clampedSpp;
+                        if (sppLabel) sppLabel.innerText = String(clampedSpp);
+                    }
+                    if (dl.denoise !== null) {
+                        const cb = document.getElementById('param-denoise-toggle');
+                        if (cb) cb.checked = dl.denoise;
+                    }
+                    if (dl.qmc !== null) {
+                        const cb = document.getElementById('param-qmc-toggle');
+                        if (cb) cb.checked = dl.qmc;
+                    }
+                    if (dl.mis !== null) {
+                        const cb = document.getElementById('param-mis-toggle');
+                        if (cb) cb.checked = dl.mis;
+                    }
+                    if (dl.aov !== null) {
+                        const aovSel = document.getElementById('param-aov-mode');
+                        if (aovSel) aovSel.value = String(dl.aov);
+                    }
+                    window.StudioUX.mountTheoryBackLink(dl);
+                    if (dl.from === 'theory') {
+                        window.Toast?.info('Открыто из теории', `Применены параметры Path Tracing (шаг ${currentStepIndex})`);
+                    }
+                }
+
+                ptPractice = window.StudioUX.createPracticeController({
+                    studioKey: 'pt',
+                    getState: () => {
+                        const cfg = ptDiag ? ptDiag.getSamplingConfig() : { useQmc: true, useMis: true };
+                        return {
+                            stepIndex: currentStepIndex,
+                            objects: ptSceneObjects,
+                            spp: parseInt(sppInput?.value, 10) || targetSpp,
+                            denoise: ptDiag ? ptDiag.isDenoiseEnabled() : false,
+                            qmc: cfg.useQmc,
+                            mis: cfg.useMis,
+                            lastRayDebug: ptLastRayDebug,
+                            didDragObject: ptDidDragObject,
+                            didExportJson: ptDidExportJson
+                        };
                     }
                 });
             }
